@@ -448,7 +448,8 @@ impl Element for Layer {
             frame
         });
         let reach = self.in_system_frame.then(|| {
-            let tip = point(panel.center().x, panel.top() - px(Arrow::HEIGHT));
+            let arrow = spot.arrow.unwrap_or(panel.center().x);
+            let tip = point(arrow, panel.top() - px(Arrow::HEIGHT));
             let largest = panel.union(&grown(panel, tip, Kind::LARGEST));
             panel = grown(panel, tip, self.look.scale);
             largest
@@ -497,7 +498,7 @@ impl Element for Layer {
         }
         window.with_content_mask(placed.mask(), |window| self.child.paint(window, cx));
         let spot = placed.spot;
-        if let Some(arrow) = spot.arrow {
+        if let Some(arrow) = spot.arrow.filter(|_| !self.in_system_frame) {
             (self.arrow.down, self.arrow.look) = (spot.is_above, self.look);
             let foot = match spot.is_above {
                 true => placed.panel.bottom(),

@@ -182,21 +182,37 @@ pub(crate) struct Stage {
 impl Stage {
     /// How it looks in this frame. To be called in each one that shows it.
     pub fn look(&self, kind: Kind, window: &Window) -> Look {
-        let now = Instant::now();
-        let came = self.came.get().unwrap_or(now);
-        self.came.set(Some(came));
-        let mut look = kind.comes(now - came);
-        if let Some(goes) = self.goes.get() {
-            // It may begin to go before it is all there.
-            let last = kind.goes(now - goes);
-            look.scale *= last.scale;
-            look.opacity *= last.opacity;
-            look.veil *= last.veil;
+        // It may begin to go before it is all there.
+        let (comes, goes) = self.looks(Instant::now(), kind, window);
+        Look {
+            scale: comes.scale * goes.scale,
+            opacity: comes.opacity * goes.opacity,
+            veil: comes.veil * goes.veil,
         }
-        if !look.is_still() || self.goes() || now - came < kind.comes_for() {
+    }
+
+    /// As [`Self::look`] for what is in a frame of the system that came at
+    /// that time. It goes in place: it only fades, also while it still grows.
+    /// With it is how much of the frame is left.
+    pub fn look_in_place(&self, came: Instant, kind: Kind, window: &Window) -> (Look, f32) {
+        let (comes, goes) = self.looks(came, kind, window);
+        let look = Look {
+            opacity: comes.opacity * goes.opacity,
+            ..comes
+        };
+        (look, goes.opacity)
+    }
+
+    /// On its way here, and on its way out. `came` counts in the first frame.
+    fn looks(&self, came: Instant, kind: Kind, window: &Window) -> (Look, Look) {
+        let now = Instant::now();
+        let came = self.came.get().unwrap_or(came);
+        self.came.set(Some(came));
+        if self.goes() || now - came < kind.comes_for() {
             window.request_animation_frame();
         }
-        look
+        let goes = self.goes.get().map(|it| kind.goes(now - it));
+        (kind.comes(now - came), goes.unwrap_or(Look::STILL))
     }
 
     pub fn goes(&self) -> bool {

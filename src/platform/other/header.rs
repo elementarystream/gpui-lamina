@@ -2,6 +2,7 @@
 
 use crate::header::{Act, Header, PanelSpot};
 use gpui_kit::{App, Pixels, SharedString, Size, Window};
+use std::time::Instant;
 
 pub(crate) fn available() -> bool {
     false
@@ -29,7 +30,7 @@ impl Bar {
         match self.0 {}
     }
 
-    pub fn has_frame(&self, _: &SharedString) -> bool {
+    pub fn frame_since(&self, _: &SharedString) -> Option<Instant> {
         match self.0 {}
     }
 

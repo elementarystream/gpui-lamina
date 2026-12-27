@@ -39,7 +39,7 @@ pub(super) struct Open {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PanelSpot {
     pub origin: Point<Pixels>,
-    /// The middle of the arrow. There is none where the system draws it.
+    /// The middle of the arrow. The system does not always tell it.
     pub arrow: Option<Pixels>,
     /// Whether the panel is above what opened it.
     pub is_above: bool,
@@ -204,16 +204,18 @@ pub(super) fn native(
         event.position.x > px(-100_000.) || away.is_away()
     };
     // The contents wait for the frame, which the system lets grow.
-    let mut look = match bar.has_frame(&id) {
-        true => open.stage.look(Kind::Popover, window),
-        false => Look::STILL,
+    let look = match bar.frame_since(&id) {
+        Some(came) => {
+            let (look, left) = open.stage.look_in_place(came, Kind::Popover, window);
+            if open.stage.goes() {
+                // Both fade where they are. The system would let its frame go
+                // by itself too, but it moves the contents to another place.
+                bar.fade(left);
+            }
+            look
+        }
+        None => Look::STILL,
     };
-    if open.stage.goes() {
-        // Both fade where they are. The system would let its frame go by
-        // itself too, but it moves the contents along to another place.
-        look.scale = 1.;
-        bar.fade(look.opacity);
-    }
     let body = body(panel, open, leaves, window.viewport_size().height, cx);
     let layer = Layer {
         child: div().opacity(look.opacity).child(body).into_any_element(),

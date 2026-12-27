@@ -26,6 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The first version whose toolbars are of Liquid Glass has this class.
 pub(crate) fn available() -> bool {
@@ -43,6 +44,9 @@ const STRETCH: &str = "NSToolbarFlexibleSpaceItem";
 
 /// What a popover has round its contents, on one side of it for the arrow.
 const ROOM_OF_ARROW: f64 = 13.;
+
+/// After this a popover is there for sure. The system needs 0.55 seconds.
+const COMES: Duration = Duration::from_millis(600);
 
 /// The widest title. A longer one ends in dots.
 const TITLE_WIDTH: f64 = 320.;
@@ -425,10 +429,17 @@ struct Shown {
     place: Retained<NSView>,
     size: Size<Pixels>,
     in_full_screen: bool,
+    /// When the system began to let it grow.
+    came: Instant,
+    /// Where it grows from: the middle of its button in the view of the
+    /// toolkit.
+    tip: Option<Pixels>,
+    /// Whether it was all there when it began to go.
+    went_whole: Cell<Option<bool>>,
 }
 
 impl Shown {
-    fn settle(&self, is_active: bool, opacity: f32) {
+    fn settle(&self, is_active: bool) {
         // SAFETY: the view above it lives as long as the popover.
         let content = unsafe { self.place.superview() };
         if let Some(content) = content {
@@ -438,10 +449,42 @@ impl Shown {
             return;
         };
         self.ground.setHidden(is_active || frame.isKeyWindow());
-        if opacity < 1. {
-            frame.setAlphaValue(opacity.into());
+    }
+
+    fn fade(&self, opacity: f64) {
+        let Some(frame) = self.place.window() else {
+            return;
+        };
+        let is_there = self.went_whole.get().unwrap_or(self.came.elapsed() > COMES);
+        self.went_whole.set(Some(is_there));
+        if is_there {
+            return frame.setAlphaValue(opacity);
+        }
+        // The system shows its own opacity of the window for as long as the
+        // popover comes. That of the views counts, but it leaves the shadow.
+        frame.setHasShadow(false);
+        let content = frame.contentView();
+        // SAFETY: a view is in the window longer than this call.
+        if let Some(root) = content.and_then(|it| unsafe { it.superview() }) {
+            root.setAlphaValue(opacity);
         }
     }
+}
+
+fn on_screen(view: &NSView) -> Option<NSRect> {
+    let bounds = view.convertRect_toView(view.bounds(), None);
+    view.window().map(|it| it.convertRectToScreen(bounds))
+}
+
+/// The button in `view` that shows this very picture.
+fn button_with(view: &NSView, picture: &NSImage) -> Option<Retained<NSView>> {
+    view.subviews().iter().find_map(|it| {
+        let own = it.downcast_ref::<NSButton>().and_then(|it| it.image());
+        match own.is_some_and(|it| std::ptr::eq(&*it, picture)) {
+            true => Some(it),
+            false => button_with(&it, picture),
+        }
+    })
 }
 
 struct Inner {
@@ -460,8 +503,6 @@ struct Inner {
     target: RefCell<Option<Target>>,
     shown: RefCell<Option<Shown>>,
     spot: Cell<Option<(Size<Pixels>, PanelSpot)>>,
-    /// The opacity of the frame of the panel.
-    opacity: Cell<f32>,
     /// The button that lost its panel to the press that goes on. That press
     /// does not open the panel again.
     left: RefCell<Option<SharedString>>,
@@ -494,7 +535,6 @@ impl Bar {
             target: RefCell::default(),
             shown: RefCell::default(),
             spot: Cell::default(),
-            opacity: Cell::new(1.),
             left: RefCell::default(),
             height: Cell::new(px(HEIGHT)),
             is_waiting: Cell::default(),
@@ -536,16 +576,20 @@ impl Bar {
         self.0.spot.get().map(|(_, spot)| spot)
     }
 
-    /// Whether the frame of the panel with that name is there.
-    pub fn has_frame(&self, name: &SharedString) -> bool {
+    /// Since when the frame of the panel with that name is there.
+    pub fn frame_since(&self, name: &SharedString) -> Option<Instant> {
         let shown = self.0.shown.borrow();
-        shown.as_ref().is_some_and(|it| it.name == *name)
+        let shown = shown.as_ref().filter(|it| it.name == *name);
+        shown.map(|it| it.came)
     }
 
-    /// Makes the frame of the panel as opaque as this.
+    /// Makes the frame of the panel as opaque as this. It does so at once: a
+    /// later turn can come only after the panel went. The toolkit does not
+    /// hear of it, since the frame is no window of its own.
     pub fn fade(&self, opacity: f32) {
-        self.0.opacity.set(opacity);
-        self.0.sync_later();
+        if let Some(shown) = &*self.0.shown.borrow() {
+            shown.fade(opacity.into());
+        }
     }
 
     /// Whether the window is in the Dock or hidden.
@@ -714,9 +758,9 @@ impl Inner {
             None => shown = self.open(target.name, size, whole(size)),
         }
         if let Some(shown) = &shown {
-            shown.settle(self.window.isKeyWindow(), self.opacity.get());
+            shown.settle(self.window.isKeyWindow());
         }
-        let spot = shown.as_ref().map(|it| (it.size, self.spot_of(&it.place)));
+        let spot = shown.as_ref().map(|it| (it.size, self.spot_of(it)));
         *self.shown.borrow_mut() = shown;
         self.spot.replace(spot) != spot
     }
@@ -748,6 +792,8 @@ impl Inner {
         // It would close at a press on its contents, which are not its own.
         popover.setBehavior(NSPopoverBehavior::ApplicationDefined);
         popover.showRelativeToToolbarItem(&item);
+        let came = Instant::now();
+        let tip = place.window().and_then(|it| self.middle_of(&item, &it));
         popover.isShown().then_some(Shown {
             name,
             popover,
@@ -755,12 +801,30 @@ impl Inner {
             place,
             size,
             in_full_screen: self.is_in_full_screen(),
+            came,
+            tip,
+            went_whole: Cell::default(),
         })
+    }
+
+    /// The middle of the button of `item`, from which the popover `frame`
+    /// hangs, in the view of the toolkit. None for one in the `»` menu.
+    fn middle_of(&self, item: &NSToolbarItem, frame: &NSWindow) -> Option<Pixels> {
+        let button = item.view().or_else(|| {
+            // An item does not tell its button, but that has the same picture.
+            // In full screen it is in another window.
+            let content = frame.parentWindow()?.contentView()?;
+            // SAFETY: a view is in the window longer than this call.
+            let root = unsafe { content.superview() }?;
+            button_with(&root, &*item.image()?)
+        })?;
+        let (button, view) = (on_screen(&button)?, on_screen(&self.view)?);
+        let middle = button.origin.x + button.size.width / 2.;
+        Some(px((middle - view.origin.x) as f32))
     }
 
     fn close(&self, shown: Shown) {
         self.spot.set(None);
-        self.opacity.set(1.);
         if let Some(frame) = shown.place.window() {
             // The toolkit hides them; they must not close with the popover.
             for contents in frame.childWindows().iter().flatten() {
@@ -773,13 +837,9 @@ impl Inner {
         shown.popover.close();
     }
 
-    /// Where a view of another window is in the view of the toolkit.
-    fn spot_of(&self, place: &NSView) -> PanelSpot {
-        let on_screen = |view: &NSView| {
-            let bounds = view.convertRect_toView(view.bounds(), None);
-            view.window().map(|it| it.convertRectToScreen(bounds))
-        };
-        let (place, view) = (on_screen(place), on_screen(&self.view));
+    /// Where a panel is in the view of the toolkit.
+    fn spot_of(&self, shown: &Shown) -> PanelSpot {
+        let (place, view) = (on_screen(&shown.place), on_screen(&self.view));
         let (place, view) = (place.unwrap_or_default(), view.unwrap_or_default());
         let top = |it: NSRect| it.origin.y + it.size.height;
         PanelSpot {
@@ -787,7 +847,7 @@ impl Inner {
                 px((place.origin.x - view.origin.x) as f32),
                 px((top(view) - top(place)) as f32),
             ),
-            arrow: None,
+            arrow: shown.tip,
             is_above: false,
         }
     }
@@ -914,6 +974,8 @@ impl Drop for Inner {
                     unsafe { NSEvent::removeMonitor(&monitor) };
                 }
                 if let Some(shown) = shown {
+                    // Its contents are gone, and it would go empty.
+                    shown.popover.setAnimates(false);
                     shown.popover.close();
                 }
                 if window.isVisible() && window.toolbar().as_ref() == Some(&toolbar) {
