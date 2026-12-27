@@ -1,0 +1,33 @@
+[package]
+name = "gpui-lamina"
+description = "Controls, colours, icons and menus of a desktop window, drawn with GPUI."
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/elementarystream/gpui-lamina"
+keywords = ["gpui", "gui", "ui", "components", "macos"]
+categories = ["gui"]
+exclude = ["/.github/"]
+
+[dependencies]
+# An app has to use the same versions, since GPUI may be in a program once.
+gpui-fast = "=0.1.24"
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "component", "gpui-fast", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+# The pixels of a picture for GPUI.
+image = { version = "0.25", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+raw-window-handle = "0.6"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+precedence = "allow"
+too_many_arguments = "allow"

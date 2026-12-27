@@ -1,0 +1,371 @@
+//! How what floats over a window comes and goes. The curves are those of macOS
+//! 26: each was taken from its own menus, popovers, alerts and toolbars frame
+//! by frame, and fitted.
+
+use gpui_kit::{App, Window};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// A spring that is let go at 0 and rests at 1: how fast it swings, and how
+/// much it is held back. Below 1 it goes too far and comes back.
+struct Spring(f32, f32);
+
+impl Spring {
+    fn at(&self, seconds: f32) -> f32 {
+        let Self(speed, held) = *self;
+        let (t, fall) = (seconds.max(0.), held * speed);
+        let gone = (-fall * t).exp();
+        let turn = speed * (1. - held * held).abs().sqrt();
+        let left = match held {
+            it if it < 1. => (turn * t).cos() + fall / turn * (turn * t).sin(),
+            it if it > 1. => (turn * t).cosh() + fall / turn * (turn * t).sinh(),
+            _ => 1. + fall * t,
+        };
+        1. - gone * left
+    }
+}
+
+/// The curve of a `CAMediaTimingFunction` with those two points.
+struct Bezier([f32; 4]);
+
+impl Bezier {
+    fn at(&self, part: f32) -> f32 {
+        let [x1, y1, x2, y2] = self.0;
+        let along = |a: f32, b: f32, u: f32| {
+            let v = 1. - u;
+            3. * v * v * u * a + 3. * v * u * u * b + u * u * u
+        };
+        if part <= 0. || part >= 1. {
+            return part.clamp(0., 1.);
+        }
+        // `x` grows with `u`, so halves find it.
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..20 {
+            let middle = (low + high) / 2.;
+            match along(x1, x2, middle) < part {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        along(y1, y2, (low + high) / 2.)
+    }
+}
+
+fn seconds(millis: f32) -> Duration {
+    Duration::from_secs_f32(millis / 1000.)
+}
+
+/// How far `since` is on a way that takes so many milliseconds.
+fn part(since: Duration, millis: f32) -> f32 {
+    (since.as_secs_f32() * 1000. / millis).min(1.)
+}
+
+/// How something that floats looks on its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Look {
+    pub scale: f32,
+    pub opacity: f32,
+    /// How much of the veil is there.
+    pub veil: f32,
+}
+
+impl Look {
+    pub const STILL: Self = Self {
+        scale: 1.,
+        opacity: 1.,
+        veil: 1.,
+    };
+
+    pub fn is_still(&self) -> bool {
+        *self == Self::STILL
+    }
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self::STILL
+    }
+}
+
+/// What comes and goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    /// Grows out of the tip of its arrow and goes back there.
+    Popover,
+    /// Grows round its middle.
+    Alert,
+}
+
+impl Kind {
+    fn comes_for(self) -> Duration {
+        seconds(match self {
+            Self::Popover => 500.,
+            Self::Alert => 240.,
+        })
+    }
+
+    fn goes_for(self) -> Duration {
+        seconds(match self {
+            Self::Popover => 270.,
+            Self::Alert => 260.,
+        })
+    }
+
+    fn comes(self, since: Duration) -> Look {
+        /// The scale that an alert starts from, and its largest one.
+        const SMALL: f32 = 0.9;
+        const LARGE: f32 = 1.02;
+        const GROWS: f32 = 135.;
+        if since >= self.comes_for() {
+            return Look::STILL;
+        }
+        match self {
+            Self::Popover => {
+                let scale = Spring(19.34, 0.79).at(since.as_secs_f32());
+                Look {
+                    scale,
+                    opacity: scale.min(1.),
+                    veil: 1.,
+                }
+            }
+            Self::Alert => {
+                let grown = part(since, GROWS);
+                let scale = match grown < 1. {
+                    true => SMALL + (LARGE - SMALL) * Bezier([0., 0.08, 0.5, -0.05]).at(grown),
+                    false => {
+                        let back = part(since - seconds(GROWS), 83.);
+                        LARGE + (1. - LARGE) * back
+                    }
+                };
+                Look {
+                    scale,
+                    opacity: part(since, 130.),
+                    veil: part(since, 240.),
+                }
+            }
+        }
+    }
+
+    fn goes(self, since: Duration) -> Look {
+        match self {
+            Self::Popover => {
+                let left = 1. - Spring(18., 0.85).at(since.as_secs_f32());
+                Look {
+                    scale: left.max(0.),
+                    opacity: left.clamp(0., 1.),
+                    veil: 1.,
+                }
+            }
+            Self::Alert => {
+                let left = 1. - part(since, 260.);
+                Look {
+                    scale: 0.9 + 0.1 * left,
+                    opacity: left,
+                    veil: left,
+                }
+            }
+        }
+    }
+}
+
+/// When something that floats came, and when it began to go.
+#[derive(Default)]
+pub(crate) struct Stage {
+    came: Cell<Option<Instant>>,
+    goes: Cell<Option<Instant>>,
+}
+
+impl Stage {
+    /// How it looks in this frame. To be called in each one that shows it.
+    pub fn look(&self, kind: Kind, window: &Window) -> Look {
+        let now = Instant::now();
+        let came = self.came.get().unwrap_or(now);
+        self.came.set(Some(came));
+        let mut look = kind.comes(now - came);
+        if let Some(goes) = self.goes.get() {
+            // It may begin to go before it is all there.
+            let last = kind.goes(now - goes);
+            look.scale *= last.scale;
+            look.opacity *= last.opacity;
+            look.veil *= last.veil;
+        }
+        if !look.is_still() || self.goes() || now - came < kind.comes_for() {
+            window.request_animation_frame();
+        }
+        look
+    }
+
+    pub fn goes(&self) -> bool {
+        self.goes.get().is_some()
+    }
+
+    /// Lets it go, and then does `then`. Only the first call does so.
+    pub fn leave(
+        &self,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        if self.goes() {
+            return;
+        }
+        self.goes.set(Some(Instant::now()));
+        window.refresh();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(kind.goes_for()).await;
+                // The window may be gone.
+                cx.update(then).ok();
+            })
+            .detach();
+    }
+}
+
+pub(crate) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Does `close` once what is on the `stage` went. Something else may be there
+/// by then, and `close` is not for that.
+pub(crate) fn gently(
+    stage: &Rc<Stage>,
+    kind: Kind,
+    first: impl Fn(&mut Window, &mut App) + 'static,
+    close: Close,
+) -> Close {
+    let stage = Rc::downgrade(stage);
+    Rc::new(move |window, cx| {
+        let Some(here) = stage.upgrade().filter(|it| !it.goes()) else {
+            return;
+        };
+        first(window, cx);
+        let (stage, close) = (stage.clone(), close.clone());
+        here.leave(kind, window, cx, move |window, cx| {
+            if stage.strong_count() > 0 {
+                close(window, cx);
+            }
+        });
+    })
+}
+
+/// How a menu goes. One that opens is there at once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fade {
+    since: Instant,
+    /// Whether an entry was chosen, which goes out for a moment before.
+    chosen: bool,
+}
+
+impl Fade {
+    const BLINK: f32 = 60.;
+    const LENGTH: f32 = 240.;
+    /// How long a menu goes after a choice.
+    pub const CHOICE: Duration = Duration::from_millis(360);
+
+    pub fn new(chosen: bool) -> Self {
+        Self {
+            since: Instant::now(),
+            chosen,
+        }
+    }
+
+    /// The opacity of the menu and whether the entry is lit, until it is gone.
+    pub fn look(&self) -> Option<(f32, bool)> {
+        self.at(self.since.elapsed())
+    }
+
+    fn at(&self, since: Duration) -> Option<(f32, bool)> {
+        let waits = seconds(if self.chosen { 2. * Self::BLINK } else { 0. });
+        let gone = part(since.saturating_sub(waits), Self::LENGTH);
+        let is_lit = !self.chosen || since >= seconds(Self::BLINK);
+        let opacity = 1. - Bezier([0.241, 0.136, 0.248, 1.02]).at(gone).min(1.);
+        (gone < 1.).then_some((opacity, is_lit))
+    }
+}
+
+/// How much is left of the room of a button that went out of a capsule.
+pub(crate) fn room_left(since: Duration) -> Option<f32> {
+    const LENGTH: f32 = 250.;
+    let left = 1. - Spring(34.3, 1.1).at(since.as_secs_f32());
+    (since < seconds(LENGTH)).then_some(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One frame of a display with 60 of them in a second.
+    fn frame(number: f32) -> Duration {
+        seconds(number * 1000. / 60.)
+    }
+
+    /// `at` in frame after frame from `first` on, beside what the system had.
+    fn follows(system: &[f32], first: f32, off: f32, at: impl Fn(Duration) -> f32) {
+        for (number, system) in system.iter().enumerate() {
+            let own = at(frame(first + number as f32));
+            let difference = (own - system).abs();
+            assert!(difference < off, "frame {number}: {own}, not {system}");
+        }
+    }
+
+    #[test]
+    fn a_popover_comes_as_that_of_the_system() {
+        let system = [
+            0.024, 0.116, 0.243, 0.381, 0.514, 0.633, 0.734, 0.816, 0.879, 0.927, 0.961, 0.985,
+        ];
+        follows(&system, 0.75, 0.01, |it| Kind::Popover.comes(it).opacity);
+        // It is larger for a while, as one of 266 points that has 272.
+        let largest = Kind::Popover.comes(frame(16.)).scale;
+        assert!((1.012..1.024).contains(&largest), "{largest}");
+        assert!(Kind::Popover.comes(frame(31.)).is_still());
+    }
+
+    #[test]
+    fn a_popover_goes_as_that_of_the_system() {
+        let system = [
+            0.969, 0.883, 0.769, 0.648, 0.529, 0.421, 0.327, 0.248, 0.183, 0.131, 0.09, 0.06,
+            0.037, 0.021, 0.01,
+        ];
+        follows(&system, 0.9, 0.01, |it| Kind::Popover.goes(it).opacity);
+    }
+
+    #[test]
+    fn an_alert_comes_and_goes_as_that_of_the_system() {
+        let scale = [
+            0.901, 0.907, 0.912, 0.921, 0.9325, 0.9476, 0.966, 0.989, 1.0175, 1.0136, 1.009, 1.006,
+            1.002, 1.,
+        ];
+        follows(&scale, 0., 0.004, |it| Kind::Alert.comes(it).scale);
+        let opacity = [0.161, 0.289, 0.418, 0.546, 0.674, 0.802, 0.93, 1.];
+        follows(&opacity, 1.25, 0.01, |it| Kind::Alert.comes(it).opacity);
+        let opacity = [
+            0.921, 0.857, 0.793, 0.729, 0.665, 0.601, 0.537, 0.473, 0.409,
+        ];
+        follows(&opacity, 1.23, 0.01, |it| Kind::Alert.goes(it).opacity);
+        assert!(Kind::Alert.comes(frame(15.)).is_still());
+    }
+
+    #[test]
+    fn a_menu_goes_as_that_of_the_system() {
+        let system = [
+            0.861, 0.712, 0.553, 0.416, 0.305, 0.219, 0.152, 0.101, 0.063, 0.036, 0.017, 0.005,
+        ];
+        let fade = Fade::new(false);
+        let opacity = |it| fade.at(it).map_or(0., |it| it.0);
+        follows(&system, 1.65, 0.005, opacity);
+        let chosen = Fade::new(true);
+        let lit = |millis| chosen.at(seconds(millis)).unwrap();
+        assert_eq!([lit(30.), lit(90.)], [(1., false), (1., true)]);
+        assert!(lit(200.).0 < 1.);
+        assert_eq!(chosen.at(Fade::CHOICE), None);
+    }
+
+    #[test]
+    fn a_spring_ends_where_it_rests() {
+        for held in [0.79, 1., 1.1] {
+            let spring = Spring(20., held);
+            assert_eq!(spring.at(0.), 0.);
+            assert!((spring.at(1.) - 1.).abs() < 1e-3);
+        }
+    }
+}

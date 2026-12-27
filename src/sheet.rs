@@ -1,0 +1,286 @@
+//! Sheets: a form over a window, which waits under a veil. For a question or a
+//! message, there is [`crate::Alert`].
+
+use crate::baseline::Line;
+use crate::control::drop_shadow;
+use crate::motion::{Kind, Stage};
+pub use crate::sign::Tone;
+use crate::theme::{palette, size, theme};
+use crate::{Glyph, Palette, icon};
+use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px, relative,
+};
+
+type Action = Box<dyn Fn(&mut Window, &mut App)>;
+
+const TILE: f32 = 44.;
+/// The corner that AppKit gives a sheet, fitted with a circle.
+pub(crate) const RADIUS: f32 = 26.;
+const INSET: f32 = 20.;
+/// The least room between a sheet and the edges of its window.
+pub(crate) const MARGIN: f32 = 16.;
+const TITLE_LINE: f32 = 1.3;
+const TITLE_GAP: f32 = 3.;
+
+/// The colours of the icon in the header.
+fn colors(tone: Tone, p: &Palette) -> (Hsla, Hsla) {
+    match tone {
+        Tone::Warning => (p.warn_tint, p.warn),
+        tone => tone.colors(p),
+    }
+}
+
+/// A sheet with an icon, a title and a line under it, a body and buttons.
+#[derive(IntoElement)]
+pub struct Sheet {
+    title: SharedString,
+    under: SharedString,
+    icon: Glyph,
+    tone: Tone,
+    width: f32,
+    body: Vec<AnyElement>,
+    /// A height and what fills it from edge to edge in place of the body.
+    content: Option<(f32, AnyElement)>,
+    leading: Vec<AnyElement>,
+    buttons: Vec<AnyElement>,
+    focus: FocusHandle,
+    dismiss: Option<Action>,
+    submit: Option<Action>,
+}
+
+impl Sheet {
+    /// `focus` keeps the keyboard in the sheet; the view gives it the focus
+    /// when the sheet opens.
+    pub fn new(
+        focus: &FocusHandle,
+        icon: impl Into<Glyph>,
+        title: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            under: SharedString::default(),
+            icon: icon.into(),
+            tone: Tone::Neutral,
+            width: 460.,
+            body: Vec::new(),
+            content: None,
+            leading: Vec::new(),
+            buttons: Vec::new(),
+            focus: focus.clone(),
+            dismiss: None,
+            submit: None,
+        }
+    }
+
+    pub fn under(mut self, text: impl Into<SharedString>) -> Self {
+        self.under = text.into();
+        self
+    }
+
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn body(mut self, element: impl IntoElement) -> Self {
+        self.body.push(element.into_any_element());
+        self
+    }
+
+    /// Fills the sheet between its header and its buttons. The sheet is
+    /// `height` high, or as high as the window allows.
+    pub fn content(mut self, height: f32, element: impl IntoElement) -> Self {
+        self.content = Some((height, element.into_any_element()));
+        self
+    }
+
+    /// An element at the other end of the buttons' row.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading.push(element.into_any_element());
+        self
+    }
+
+    pub fn button(mut self, button: impl IntoElement) -> Self {
+        self.buttons.push(button.into_any_element());
+        self
+    }
+
+    /// What Escape does.
+    pub fn on_dismiss(mut self, dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.dismiss = Some(Box::new(dismiss));
+        self
+    }
+
+    /// What Return does, unless a button has the keyboard.
+    pub fn on_submit(mut self, submit: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.submit = Some(Box::new(submit));
+        self
+    }
+
+    /// The icon, and beside it the title over the second line. The ink of the
+    /// two lines, from the capitals to the last baseline, is centred on the
+    /// icon; a second line that wraps grows down.
+    fn header(&self, window: &Window, cx: &App) -> Div {
+        let p = palette(cx);
+        let font = theme(cx).ui_font();
+        let (background, color) = colors(self.tone, &p);
+        let title = Line::new(font.clone(), size::HEADLINE)
+            .relative(TITLE_LINE)
+            .metrics(window, &self.title);
+        let under = Line::new(font, size::SMALL).metrics(window, &self.under);
+        let bottom = match self.under.is_empty() {
+            true => title.baseline,
+            false => title.height + TITLE_GAP + under.baseline,
+        };
+        let top = (TILE - (bottom - title.cap_top())) / 2. - title.cap_top();
+        let texts = div()
+            .flex_1()
+            .min_w_0()
+            .mt(px(top))
+            .child(
+                div()
+                    .text_size(px(size::HEADLINE))
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(relative(TITLE_LINE))
+                    .child(self.title.clone()),
+            )
+            .when(!self.under.is_empty(), |it| {
+                it.child(
+                    div()
+                        .mt(px(TITLE_GAP))
+                        .text_size(px(size::SMALL))
+                        .text_color(p.text2)
+                        .child(self.under.clone()),
+                )
+            });
+        let tile = div()
+            .size(px(TILE))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(background)
+            .child(icon(self.icon.clone(), 22., color));
+        div()
+            .flex()
+            .gap(px(14.))
+            .px(px(INSET))
+            .pt(px(INSET))
+            .child(tile)
+            .child(texts)
+    }
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = palette(cx);
+        let header = self.header(window, cx);
+        // Its size stays, as its contents have theirs.
+        let stage = window.use_keyed_state("sheet-stage", cx, |_, _| Stage::default());
+        let look = stage.read(cx).look(Kind::Alert, window);
+        let (dismiss, submit) = (self.dismiss, self.submit);
+        let (height, body) = match self.content {
+            Some((height, content)) => (
+                Some(height),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(px(16.))
+                    .border_t_1()
+                    .border_color(p.tile)
+                    .child(content),
+            ),
+            None => (
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .px(px(INSET))
+                    .pt(px(16.))
+                    .pb(px(18.))
+                    .children(self.body),
+            ),
+        };
+        let sheet = div()
+            .id("sheet")
+            .role(Role::AlertDialog)
+            .aria_label(self.title)
+            .aria_description(self.under)
+            // What is under the veil is out of reach for a screen reader, too.
+            .a11y_synthetic_children(|builder| builder.parent_node().set_modal())
+            .tab_group()
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let action = match event.keystroke.key.as_str() {
+                    "escape" => &dismiss,
+                    "enter" => &submit,
+                    _ => return,
+                };
+                if let Some(action) = action {
+                    action(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .w(px(self.width))
+            .max_w_full()
+            .max_h_full()
+            .when_some(height, |it, height| it.h(px(height)))
+            .flex()
+            .flex_col()
+            .rounded(px(RADIUS))
+            .bg(p.bg_popover)
+            .border_1()
+            .border_color(p.edge)
+            .shadow(drop_shadow(p.shadow, 16., 48.))
+            .opacity(look.opacity)
+            .text_size(px(size::BASE))
+            .text_color(p.text)
+            .child(header)
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(INSET))
+                    .py(px(18.))
+                    .border_t_1()
+                    .border_color(p.tile)
+                    .children(self.leading)
+                    .child(div().flex_1())
+                    .children(self.buttons),
+            )
+            .focus_trap("sheet", &self.focus);
+        veil(sheet, look.veil, &p)
+    }
+}
+
+/// Lays a veil over the window and `sheet` in its middle. `strength` is how
+/// much of the veil is there.
+pub(crate) fn veil(sheet: impl IntoElement, strength: f32, p: &Palette) -> Deferred {
+    let veil = div()
+        .id("sheet-veil")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(MARGIN))
+        .bg(p.scrim.opacity(strength))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(sheet);
+    deferred(veil).with_priority(1)
+}

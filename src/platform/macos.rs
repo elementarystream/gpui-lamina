@@ -1,0 +1,112 @@
+pub(crate) mod alert;
+pub(crate) mod header;
+pub(crate) mod menu;
+pub(crate) mod symbol;
+
+use gpui_kit::Rgba;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::sel;
+use objc2_app_kit::{
+    NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSApplication,
+    NSColor, NSColorSpace, NSMenu, NSWorkspace,
+};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
+
+fn application() -> Option<Retained<NSApplication>> {
+    Some(NSApplication::sharedApplication(MainThreadMarker::new()?))
+}
+
+/// The accent colour that the user chose. There is none for the choice
+/// "Multicolor", which leaves it to the app.
+pub fn accent_color() -> Option<Rgba> {
+    NSUserDefaults::standardUserDefaults().objectForKey(ns_string!("AppleAccentColor"))?;
+    let color =
+        NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    Some(Rgba {
+        r: color.redComponent() as f32,
+        g: color.greenComponent() as f32,
+        b: color.blueComponent() as f32,
+        a: 1.,
+    })
+}
+
+pub fn reduce_transparency() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+}
+
+/// Shows the system's About panel. A program outside of a bundle has no
+/// property list that the panel could take the name and the version from.
+pub fn show_about(name: &str, version: &str) {
+    let Some(application) = application() else {
+        return;
+    };
+    let (name, version) = (NSString::from_str(name), NSString::from_str(version));
+    let values: [&AnyObject; 2] = [&name, &version];
+    // SAFETY: the keys are constants of AppKit, and both values are the
+    // strings that the panel expects for them.
+    unsafe {
+        let keys = [
+            NSAboutPanelOptionApplicationName,
+            NSAboutPanelOptionApplicationVersion,
+        ];
+        let options = NSDictionary::from_slices(&keys, &values);
+        application.orderFrontStandardAboutPanelWithOptions(&options);
+    }
+}
+
+/// Tells AppKit which menus are the Window menu, where it lists the windows,
+/// and the Help menu, where it puts its search field.
+pub fn adopt_menus(window: &str, help: &str) {
+    let Some(application) = application() else {
+        return;
+    };
+    let Some(bar) = application.mainMenu() else {
+        return;
+    };
+    for item in bar.itemArray() {
+        let Some(menu) = item.submenu() else {
+            continue;
+        };
+        let title = menu.title().to_string();
+        if title == window {
+            use_system_actions(&menu);
+            application.setWindowsMenu(Some(&menu));
+        } else if title == help {
+            application.setHelpMenu(Some(&menu));
+        }
+    }
+}
+
+/// Gives the items of the Window menu the actions of AppKit, which then draws
+/// them as its own.
+fn use_system_actions(menu: &NSMenu) {
+    let actions: [(&str, Sel); 3] = [
+        ("Minimize", sel!(performMiniaturize:)),
+        ("Zoom", sel!(performZoom:)),
+        ("Bring All to Front", sel!(arrangeInFront:)),
+    ];
+    for item in menu.itemArray() {
+        let title = item.title().to_string();
+        if let Some((_, action)) = actions.iter().find(|it| it.0 == title) {
+            // SAFETY: the responders of AppKit have these methods; without a
+            // target the first of them gets the message.
+            unsafe {
+                item.setAction(Some(*action));
+                item.setTarget(None);
+            }
+        }
+    }
+}
+
+/// Keeps AppKit from adding a second item for the full screen to a menu.
+/// Registering a default saves nothing.
+pub fn keep_own_full_screen_item() {
+    let no = NSNumber::new_bool(false);
+    let value: &AnyObject = &no;
+    let defaults =
+        NSDictionary::from_slices(&[ns_string!("NSFullScreenMenuItemEverywhere")], &[value]);
+    // SAFETY: a dictionary from strings to property list values.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
+}

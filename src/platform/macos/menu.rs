@@ -1,0 +1,311 @@
+//! Menus of the system (`NSMenu`): with its material, a choice by typing, a
+//! press that goes on to an entry, and room beyond the edges of the window.
+
+use super::symbol;
+use crate::menu::{Entry, Kind, Place, split_shortcut};
+use block2::RcBlock;
+use gpui_kit::{App, AssetSource, Bounds, Pixels, Point, Window};
+use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
+use objc2::{
+    ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    sel,
+};
+use objc2_app_kit::{
+    NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem, NSView,
+};
+use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSString};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Between a button and its menu, which begins a little before the button.
+const GAP: f64 = 3.;
+const BEFORE: f64 = 5.;
+/// A menu reaches this far above the place that it is given.
+const ABOVE: f64 = 5.;
+/// Where the label of an entry is in a menu, beyond that of a pop-up button.
+const LABEL: f64 = 12.;
+/// The height of an entry.
+const ROW: f64 = 24.;
+
+/// The view of the toolkit in a window.
+pub(super) fn view_of(window: &Window) -> Option<Retained<NSView>> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: the handle has the view of a window that is open.
+    unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }
+}
+
+/// A menu with `entries`. `wire` gives an item that can be chosen its action;
+/// the tag of the item is the number of the entry, see [`crate::menu::nth`].
+pub(super) fn build(
+    entries: &[Entry],
+    wire: &dyn Fn(&NSMenuItem),
+    assets: &dyn AssetSource,
+    mtm: MainThreadMarker,
+) -> Retained<NSMenu> {
+    fill(entries, &mut 0, wire, assets, mtm)
+}
+
+fn fill(
+    entries: &[Entry],
+    next: &mut isize,
+    wire: &dyn Fn(&NSMenuItem),
+    assets: &dyn AssetSource,
+    mtm: MainThreadMarker,
+) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    // The items say themselves whether they can be chosen.
+    menu.setAutoenablesItems(false);
+    for entry in entries {
+        let number = *next;
+        *next += 1;
+        let label = NSString::from_str(&entry.label);
+        let item = match &entry.kind {
+            Kind::Separator => NSMenuItem::separatorItem(mtm),
+            Kind::Note => note(&label, mtm),
+            Kind::Action(_) | Kind::Submenu(_) => NSMenuItem::new(mtm),
+        };
+        item.setTag(number);
+        if matches!(entry.kind, Kind::Action(_) | Kind::Submenu(_)) {
+            item.setTitle(&label);
+            item.setEnabled(!entry.disabled);
+            item.setState(match entry.checked {
+                true => NSControlStateValueOn,
+                false => NSControlStateValueOff,
+            });
+            let tip = entry.tip.as_ref().map(|it| NSString::from_str(it));
+            item.setToolTip(tip.as_deref());
+            add_extras(&item, entry, assets);
+        }
+        match &entry.kind {
+            Kind::Submenu(entries) => {
+                item.setSubmenu(Some(&fill(entries, next, wire, assets, mtm)));
+            }
+            Kind::Action(_) => wire(&item),
+            Kind::Note | Kind::Separator => {}
+        }
+        menu.addItem(&item);
+    }
+    menu
+}
+
+/// The icon, the second line and the shortcut of an entry.
+fn add_extras(item: &NSMenuItem, entry: &Entry, assets: &dyn AssetSource) {
+    if let Some(icon) = &entry.icon {
+        item.setImage(symbol::image(icon, "", 14., assets).as_deref());
+    }
+    // From macOS 14.4 on.
+    if let Some(detail) = &entry.detail
+        && item.respondsToSelector(sel!(setSubtitle:))
+    {
+        item.setSubtitle(Some(&NSString::from_str(detail)));
+    }
+    if let Some((mask, key)) = entry.shortcut.as_ref().and_then(|it| keys(it)) {
+        item.setKeyEquivalent(&NSString::from_str(&key));
+        item.setKeyEquivalentModifierMask(mask);
+    }
+}
+
+/// A shortcut as AppKit wants it. `None` for a key that it has no name for.
+fn keys(shortcut: &str) -> Option<(NSEventModifierFlags, String)> {
+    const WORDS: [(&str, NSEventModifierFlags); 8] = [
+        ("Ctrl+", NSEventModifierFlags::Control),
+        ("Control+", NSEventModifierFlags::Control),
+        ("Alt+", NSEventModifierFlags::Option),
+        ("Option+", NSEventModifierFlags::Option),
+        ("Shift+", NSEventModifierFlags::Shift),
+        ("Cmd+", NSEventModifierFlags::Command),
+        ("Command+", NSEventModifierFlags::Command),
+        ("Super+", NSEventModifierFlags::Command),
+    ];
+    let (signs, mut key) = split_shortcut(shortcut);
+    let mut mask = NSEventModifierFlags::empty();
+    for sign in signs.chars() {
+        mask |= match sign {
+            '⌃' => NSEventModifierFlags::Control,
+            '⌥' => NSEventModifierFlags::Option,
+            '⇧' => NSEventModifierFlags::Shift,
+            _ => NSEventModifierFlags::Command,
+        };
+    }
+    while let Some((word, flag)) = WORDS.iter().find(|(word, _)| key.starts_with(word)) {
+        mask |= *flag;
+        key = &key[word.len()..];
+    }
+    let number = key.strip_prefix('F').and_then(|it| it.parse::<u32>().ok());
+    let key = match (key, number) {
+        // The function keys follow each other from that of F1 on.
+        (_, Some(number @ 1..=35)) => char::from_u32(0xf703 + number)?.to_string(),
+        ("↑" | "Up", _) => "\u{f700}".into(),
+        ("↓" | "Down", _) => "\u{f701}".into(),
+        ("←" | "Left", _) => "\u{f702}".into(),
+        ("→" | "Right", _) => "\u{f703}".into(),
+        ("↩" | "Enter" | "Return", _) => "\r".into(),
+        ("⇥" | "Tab", _) => "\t".into(),
+        ("⎋" | "Esc" | "Escape", _) => "\u{1b}".into(),
+        ("⌫" | "Backspace", _) => "\u{8}".into(),
+        ("⌦" | "Del" | "Delete", _) => "\u{7f}".into(),
+        ("Space", _) => " ".into(),
+        // A capital would stand for the shift key too.
+        (key, _) if key.chars().count() == 1 => key.to_lowercase(),
+        _ => return None,
+    };
+    Some((mask, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_are_those_of_appkit() {
+        use NSEventModifierFlags as Flags;
+        let shift_command = Flags::Shift | Flags::Command;
+        assert_eq!(keys("⇧⌘S"), Some((shift_command, "s".into())));
+        let control_shift = Flags::Control | Flags::Shift;
+        assert_eq!(keys("Ctrl+Shift+S"), Some((control_shift, "s".into())));
+        assert_eq!(keys("⌘F5"), Some((Flags::Command, "\u{f708}".into())));
+        assert_eq!(keys("F"), Some((Flags::empty(), "f".into())));
+        assert_eq!(keys("⌘⌫"), Some((Flags::Command, "\u{8}".into())));
+        assert_eq!(keys("Pause"), None);
+    }
+}
+
+fn note(label: &NSString, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+    // From macOS 14 on.
+    let headers = NSMenuItem::class().class_method(sel!(sectionHeaderWithTitle:));
+    if headers.is_some() {
+        return NSMenuItem::sectionHeaderWithTitle(label, mtm);
+    }
+    let item = NSMenuItem::new(mtm);
+    item.setTitle(label);
+    item.setEnabled(false);
+    item
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for its subclasses, and the class has no
+    // `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Cell<Option<usize>>]
+    #[name = "GpuiLaminaMenuTarget"]
+    struct Target;
+
+    impl Target {
+        #[unsafe(method(choose:))]
+        fn choose(&self, item: &NSMenuItem) {
+            self.ivars().set(usize::try_from(item.tag()).ok());
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Target {}
+);
+
+impl Target {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::default());
+        // SAFETY: the initializer of NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Shows a menu and gives `done` the number of the entry that was chosen, if
+/// any. Returns before the menu is open.
+pub(crate) fn pop_up(
+    entries: Rc<Vec<Entry>>,
+    place: Place,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static,
+) {
+    let assets = cx.asset_source().clone();
+    let mut cx = window.to_async(cx);
+    let view = view_of(window);
+    let work = Cell::new(Some(move || {
+        let chosen = view.and_then(|view| track(&entries, place, &view, &*assets));
+        // The window may have closed in the meantime.
+        let _ = cx.update(|window, cx| done(chosen, window, cx));
+    }));
+    let block = RcBlock::new(move || {
+        if let Some(work) = work.take() {
+            work();
+        }
+    });
+    // The menu runs the main loop until it closes. The toolkit cannot be
+    // entered twice, so that must not be from within one of its calls. A task
+    // of the toolkit will not do either: those are on the main queue, which
+    // would then wait for the menu, and with it everything that the app does.
+    //
+    // SAFETY: the block stays on this thread, which is the main one.
+    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
+}
+
+fn track(
+    entries: &[Entry],
+    place: Place,
+    view: &NSView,
+    assets: &dyn AssetSource,
+) -> Option<usize> {
+    let mtm = MainThreadMarker::new()?;
+    let target = Target::new(mtm);
+    let wire = |item: &NSMenuItem| {
+        // SAFETY: the target has the method, with an item as its argument, and
+        // lives longer than the menu.
+        unsafe {
+            item.setTarget(Some(&target));
+            item.setAction(Some(sel!(choose:)));
+        }
+    };
+    let menu = build(entries, &wire, assets, mtm);
+    let on_view = |x: f64, y: f64| {
+        let y = match view.isFlipped() {
+            true => y,
+            false => view.bounds().size.height - y,
+        };
+        NSPoint::new(x, y)
+    };
+    let (item, at) = match place {
+        // As the system places its own.
+        Place::Pointer(Point { x, y }) => (None, on_view(points(x) + 1., points(y) - 1.)),
+        Place::Below(button) => {
+            let (x, _, _, bottom) = edges(button);
+            (None, on_view(x - BEFORE, bottom + GAP + ABOVE))
+        }
+        Place::Above(button) => {
+            let (x, y, _, _) = edges(button);
+            let top = y - GAP - menu.size().height;
+            (None, on_view(x - BEFORE, top + ABOVE))
+        }
+        Place::Corner(Point { x, y }) => (None, on_view(points(x), points(y) + ABOVE)),
+        Place::Over(button) => {
+            let (x, y, right, bottom) = edges(button);
+            // It leaves the arrows of the button free.
+            menu.setMinimumWidth(right - x);
+            let chosen = menu
+                .itemArray()
+                .iter()
+                .find(|it| it.state() == NSControlStateValueOn);
+            (chosen, on_view(x - LABEL, (y + bottom - ROW) / 2.))
+        }
+    };
+    menu.popUpMenuPositioningItem_atLocation_inView(item.as_deref(), at, Some(view));
+    target.ivars().take()
+}
+
+fn points(value: Pixels) -> f64 {
+    f64::from(f32::from(value))
+}
+
+fn edges(it: Bounds<Pixels>) -> (f64, f64, f64, f64) {
+    (
+        points(it.left()),
+        points(it.top()),
+        points(it.right()),
+        points(it.bottom()),
+    )
+}

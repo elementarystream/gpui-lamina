@@ -1,0 +1,424 @@
+//! The header of a window: its title, groups of buttons, and what those open.
+//!
+//! An app describes the header once. From macOS 26 on the system draws it as
+//! a toolbar of Liquid Glass; elsewhere GPUI draws one with the same measures.
+//! `LAMINA_HEADER=drawn` chooses the second one on every system.
+//!
+//! The window needs the title bar of [`Header::title_bar`], and the header
+//! goes to the top of its contents.
+
+mod drawn;
+mod panel;
+#[cfg(any(target_os = "macos", test))]
+mod same;
+
+use crate::Glyph;
+use crate::menu::Entry;
+use crate::platform;
+use crate::progress::Ring;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, div, point, px,
+};
+use panel::Open;
+pub(crate) use panel::PanelSpot;
+use std::rc::Rc;
+
+/// The height of the drawn header, which is that of the system's.
+pub const HEIGHT: f32 = 52.;
+
+pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Whether the system draws the header.
+pub fn is_native() -> bool {
+    platform::header::available() && std::env::var("LAMINA_HEADER").map_or(true, |it| it != "drawn")
+}
+
+/// What a press opens or does. A menu goes before an action.
+#[derive(Clone, Default)]
+pub(crate) struct Opens {
+    pub menu: Option<Rc<Vec<Entry>>>,
+    pub click: Option<Act>,
+}
+
+impl Opens {
+    pub fn is_none(&self) -> bool {
+        self.menu.is_none() && self.click.is_none()
+    }
+}
+
+/// What a button or the title of the header opens under itself. Its content
+/// is a part of the window, so its text fields and its actions work as others.
+pub struct HeaderPanel {
+    width: f32,
+    content: AnyElement,
+    focus: Option<FocusHandle>,
+    stays: bool,
+    close: Act,
+}
+
+impl HeaderPanel {
+    /// `close` runs when the user leaves the panel, with Escape or with a
+    /// press outside of it. The panel goes when the header no longer has it.
+    pub fn new(
+        width: f32,
+        content: impl IntoElement,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            width,
+            content: content.into_any_element(),
+            focus: None,
+            stays: false,
+            close: Rc::new(close),
+        }
+    }
+
+    /// For a message: the panel takes no keyboard, and a press outside of it
+    /// leaves it open. It needs a button that closes it.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
+    }
+
+    /// What has the keyboard first. Without this it is the panel itself.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+}
+
+pub struct HeaderButton {
+    pub(crate) id: SharedString,
+    pub(crate) icon: Glyph,
+    pub(crate) label: SharedString,
+    pub(crate) tip: Option<SharedString>,
+    /// Whether the label is beside the icon.
+    pub(crate) worded: bool,
+    /// The label whose room it keeps.
+    pub(crate) room: Option<SharedString>,
+    pub(crate) disabled: bool,
+    pub(crate) badge: usize,
+    pub(crate) marked: bool,
+    progress: Option<f32>,
+    /// The progress in the colours of the header, which gives them.
+    pub(crate) ring: Option<Ring>,
+    pub(crate) opens: Opens,
+    panel: Option<HeaderPanel>,
+}
+
+impl HeaderButton {
+    /// `label` is the tooltip and what a screen reader says. `id` has to
+    /// differ from those of the other buttons of the header.
+    pub fn new(
+        id: impl Into<SharedString>,
+        icon: impl Into<Glyph>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon: icon.into(),
+            label: label.into(),
+            tip: None,
+            worded: false,
+            room: None,
+            disabled: false,
+            badge: 0,
+            marked: false,
+            progress: None,
+            ring: None,
+            opens: Opens::default(),
+            panel: None,
+        }
+    }
+
+    /// A tooltip other than the label, for example with the keys that do the
+    /// same, or why the button is off.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn tooltip(&self) -> SharedString {
+        self.tip.clone().unwrap_or_else(|| self.label.clone())
+    }
+
+    /// Shows the label beside the icon.
+    pub fn worded(mut self) -> Self {
+        self.worded = true;
+        self
+    }
+
+    /// Shows the label beside the icon, and keeps the room that `widest` needs.
+    /// So a label that changes all the time, as one with a number, does not
+    /// move the other buttons. One with a menu does not keep it.
+    pub fn worded_as(mut self, widest: impl Into<SharedString>) -> Self {
+        self.room = Some(widest.into());
+        self.worded()
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// A number at the corner of the button. None is shown for 0.
+    pub fn badge(mut self, count: usize) -> Self {
+        self.badge = count;
+        self
+    }
+
+    /// A dot at the corner of the button, for example while something is
+    /// attached.
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// Shows how much of some work is done, from 0 to 1, as a ring in place of
+    /// the icon.
+    pub fn progress(mut self, part: f32) -> Self {
+        self.progress = Some(part);
+        self
+    }
+
+    pub fn menu(mut self, entries: Vec<Entry>) -> Self {
+        self.opens.menu = Some(Rc::new(entries));
+        self
+    }
+
+    /// The panel that is open under the button.
+    pub fn panel(mut self, panel: Option<HeaderPanel>) -> Self {
+        self.panel = panel;
+        self
+    }
+
+    pub fn on_click(mut self, click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.opens.click = Some(Rc::new(click));
+        self
+    }
+}
+
+/// The name of what the window shows, with its state below. It is a button
+/// if it opens something.
+pub struct HeaderTitle {
+    pub(crate) name: SharedString,
+    pub(crate) status: SharedString,
+    pub(crate) dot: Option<Hsla>,
+    pub(crate) hollow: bool,
+    pub(crate) opens: Opens,
+    panel: Option<HeaderPanel>,
+}
+
+impl HeaderTitle {
+    pub fn new(name: impl Into<SharedString>, status: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            status: status.into(),
+            dot: None,
+            hollow: false,
+            opens: Opens::default(),
+            panel: None,
+        }
+    }
+
+    /// A dot before the state.
+    pub fn dot(mut self, color: Hsla) -> Self {
+        self.dot = Some(color);
+        self
+    }
+
+    /// Whether the dot is a ring, as for something that is not there yet.
+    pub fn hollow(mut self, hollow: bool) -> Self {
+        self.hollow = hollow;
+        self
+    }
+
+    pub fn menu(mut self, entries: Vec<Entry>) -> Self {
+        self.opens.menu = Some(Rc::new(entries));
+        self
+    }
+
+    /// The panel that is open under the title.
+    pub fn panel(mut self, panel: Option<HeaderPanel>) -> Self {
+        self.panel = panel;
+        self
+    }
+
+    pub fn on_click(mut self, click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.opens.click = Some(Rc::new(click));
+        self
+    }
+}
+
+/// The name of the title among the buttons.
+pub(crate) const TITLE: &str = "header-title";
+
+#[derive(IntoElement)]
+pub struct Header {
+    id: SharedString,
+    pub(crate) title: Option<HeaderTitle>,
+    pub(crate) leading: Vec<Vec<HeaderButton>>,
+    pub(crate) groups: Vec<Vec<HeaderButton>>,
+    pub(crate) disabled: bool,
+}
+
+impl Header {
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            leading: Vec::new(),
+            groups: Vec::new(),
+            disabled: false,
+        }
+    }
+
+    /// The title bar of a window with a header.
+    pub fn title_bar(title: impl Into<SharedString>) -> TitlebarOptions {
+        let mac = cfg!(target_os = "macos");
+        TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: mac,
+            // The system places them by its own header.
+            traffic_light_position: (mac && !is_native()).then(|| point(px(19.), px(19.))),
+        }
+    }
+
+    pub fn title(mut self, title: HeaderTitle) -> Self {
+        self.title = Some(title);
+        self
+    }
+
+    /// Buttons in one capsule before the title.
+    pub fn leading(mut self, buttons: impl IntoIterator<Item = HeaderButton>) -> Self {
+        self.leading.push(buttons.into_iter().collect());
+        self
+    }
+
+    /// Buttons in one capsule. The groups are at the end of the header.
+    pub fn group(mut self, buttons: impl IntoIterator<Item = HeaderButton>) -> Self {
+        self.groups.push(buttons.into_iter().collect());
+        self
+    }
+
+    /// Turns every button off. An app does so while a sheet is open: a drawn
+    /// sheet cannot cover the header of the system.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The open panel and the name of what it is open under.
+    fn take_panel(&mut self) -> Option<(SharedString, HeaderPanel)> {
+        let title = self.title.as_mut().and_then(|it| it.panel.take());
+        let title = title.map(|it| (TITLE.into(), it));
+        let buttons = self.leading.iter_mut().chain(&mut self.groups).flatten();
+        buttons.fold(title, |found, button| {
+            let panel = button.panel.take();
+            found.or(panel.map(|it| (button.id.clone(), it)))
+        })
+    }
+}
+
+/// What a header keeps from one frame to the next.
+struct State {
+    bar: Option<platform::header::Bar>,
+    open: Option<Open>,
+    spots: drawn::Spots,
+}
+
+impl RenderOnce for Header {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
+        let state = window.use_keyed_state(id.clone(), cx, |window, cx| State {
+            bar: is_native()
+                .then(|| platform::header::Bar::new(window, cx))
+                .flatten(),
+            open: None,
+            spots: drawn::Spots::default(),
+        });
+        let panel = self.take_panel();
+        let p = crate::theme::palette(cx);
+        for button in self.leading.iter_mut().chain(&mut self.groups).flatten() {
+            button.ring = button.progress.map(|it| Ring::new(it, &p));
+        }
+        let (bar, spots) = state.update(cx, |state, _| (state.bar.clone(), state.spots.clone()));
+        panel::follow(&state, panel.as_ref(), window, cx);
+        // As under a toolbar of the system whose content begins below it.
+        let line = div().absolute().bottom_0().left_0().w_full().h(px(1.));
+        let line = line.bg(p.separator);
+        let frame = div().id(id).relative().flex_none().w_full().child(line);
+        let (frame, layer) = match bar {
+            Some(bar) => {
+                let height = bar.show(self);
+                bar.point_at(panel.as_ref().map(|it| (it.0.clone(), it.1.close.clone())));
+                let layer = panel.map(|it| panel::native(it, bar, &state, window, cx));
+                (frame.h(height), layer)
+            }
+            None => {
+                let layer = panel.map(|it| panel::drawn(it, spots.clone(), &state, window, cx));
+                let bar = drawn::bar(self, &spots, window, cx);
+                (frame.h(px(HEIGHT)).child(bar), layer)
+            }
+        };
+        frame.when_some(layer, |it, layer| it.child(layer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(id: &'static str) -> HeaderButton {
+        HeaderButton::new(id, crate::Icon::Plus, id)
+    }
+
+    fn panel() -> HeaderPanel {
+        HeaderPanel::new(200., div(), |_, _| {})
+    }
+
+    #[test]
+    fn a_new_action_does_not_change_the_look() {
+        let header = |on: bool, count: usize| {
+            let entry = Entry::new("a", |_, _| {}).checked(on);
+            Header::new("h")
+                .title(HeaderTitle::new("name", "state"))
+                .group([button("a").on_click(|_, _| {}).badge(count)])
+                .group([button("b").menu(vec![entry])])
+        };
+        assert!(header(true, 1).looks_like(&header(true, 1)));
+        assert!(!header(true, 1).looks_like(&header(true, 2)));
+        assert!(!header(true, 1).looks_like(&header(false, 1)));
+        assert!(header(true, 1).is_built_like(&header(false, 2)));
+    }
+
+    #[test]
+    fn a_button_that_moves_to_another_group_changes_the_build() {
+        let one = Header::new("h").group([button("a"), button("b")]);
+        let two = Header::new("h").group([button("a")]).group([button("b")]);
+        let before = Header::new("h").leading([button("a"), button("b")]);
+        assert!(!one.is_built_like(&two));
+        assert!(!one.is_built_like(&before));
+        // One that keeps its width is of another kind.
+        let kept = Header::new("h").group([button("a").worded_as("wide"), button("b")]);
+        assert!(!one.is_built_like(&kept));
+    }
+
+    #[test]
+    fn one_panel_is_open() {
+        let mut header = Header::new("h")
+            .title(HeaderTitle::new("name", ""))
+            .leading([button("a")])
+            .group([
+                button("b").panel(Some(panel())),
+                button("c").panel(Some(panel())),
+            ]);
+        assert_eq!(header.take_panel().unwrap().0, "b");
+        assert!(header.take_panel().is_none());
+        header.title = header.title.map(|it| it.panel(Some(panel())));
+        assert_eq!(header.take_panel().unwrap().0, TITLE);
+    }
+}

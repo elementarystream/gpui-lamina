@@ -1,0 +1,66 @@
+//! A turning circle for work that goes on.
+
+use crate::{Icon, icon, palette};
+use gpui_kit::{
+    App, Context, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Task, Transformation,
+    Window, div, percentage, px,
+};
+use std::time::{Duration, Instant};
+
+const TURN: Duration = Duration::from_millis(900);
+/// The circle does not turn with every refresh of the display: on macOS a
+/// window that does so can keep the tasks of the main thread waiting.
+const FRAME: Duration = Duration::from_millis(50);
+
+struct Spinner {
+    size: f32,
+    color: Hsla,
+    start: Instant,
+    _turning: Task<()>,
+}
+
+impl Spinner {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let turning = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            size: 0.,
+            color: palette(cx).text,
+            start: Instant::now(),
+            _turning: turning,
+        }
+    }
+}
+
+impl Render for Spinner {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let turn = self.start.elapsed().as_secs_f32() / TURN.as_secs_f32();
+        div().flex_none().size(px(self.size)).child(
+            icon(Icon::LoaderCircle, self.size, self.color)
+                .with_transformation(Transformation::rotate(percentage(turn.fract()))),
+        )
+    }
+}
+
+/// A spinner, which redraws by itself while it is shown. `id` tells it from
+/// others in the same view.
+pub fn spinner(
+    id: &'static str,
+    size: f32,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let spinner = window.use_keyed_state(id, cx, |_, cx| Spinner::new(cx));
+    spinner.update(cx, |spinner, _| {
+        spinner.size = size;
+        spinner.color = color;
+    });
+    spinner
+}
