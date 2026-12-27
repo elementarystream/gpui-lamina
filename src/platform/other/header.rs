@@ -2,6 +2,7 @@
 
 use crate::header::{Act, Header, PanelSpot};
 use gpui_kit::{App, Pixels, SharedString, Size, Window};
+use std::time::Instant;
 
 pub(crate) fn available() -> bool {
     false
@@ -26,6 +27,14 @@ impl Bar {
     }
 
     pub fn panel(&self, _: Size<Pixels>) -> Option<PanelSpot> {
+        match self.0 {}
+    }
+
+    pub fn frame_since(&self, _: &SharedString) -> Option<Instant> {
+        match self.0 {}
+    }
+
+    pub fn fade(&self, _: f32) {
         match self.0 {}
     }
 

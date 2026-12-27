@@ -13,8 +13,8 @@ use gpui_kit::{
     AnyElement, App, Bounds, ContentMask, Div, Element, ElementId, FocusHandle, GlobalElementId,
     Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId,
     ParentElement, Path, PathBuilder, Pixels, Point, Position, RenderOnce, Role, SharedString,
-    Size, StatefulInteractiveElement as _, Style, Styled as _, Window, deferred, div, point, px,
-    relative,
+    Size, StatefulInteractiveElement as _, Style, Styled as _, Window, black, deferred, div, fill,
+    point, px, relative,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -180,6 +180,7 @@ impl RenderOnce for Popover {
         let layer = Layer {
             child,
             frame,
+            in_system_frame: false,
             look,
             place: Box::new(move |bounds, size, window, _| {
                 // The room beside the control is known from the next frame on.
@@ -346,6 +347,7 @@ impl Default for Layer {
             painted: Box::new(|| {}),
             arrow: Arrow::default(),
             frame: None,
+            in_system_frame: false,
             look: Look::STILL,
             first: None,
             entered: Rc::default(),
@@ -362,6 +364,8 @@ pub(crate) struct Layer {
     pub arrow: Arrow,
     /// What is behind the child while the panel comes or goes.
     pub frame: Option<Frame>,
+    /// The system draws the frame and the arrow, which grow by themselves.
+    pub in_system_frame: bool,
     pub look: Look,
     /// What gets the keyboard once the panel is there.
     pub first: Option<FocusHandle>,
@@ -373,13 +377,15 @@ pub(crate) struct Placed {
     /// Where the frame is.
     panel: Bounds<Pixels>,
     frame: Option<AnyElement>,
+    is_moving: bool,
+    /// All that the panel takes on its way in a frame of the system.
+    reach: Option<Bounds<Pixels>>,
 }
 
 impl Placed {
     /// What of the child shows.
     fn mask(&self) -> Option<ContentMask<Pixels>> {
-        let is_moving = self.frame.is_some();
-        is_moving.then_some(ContentMask { bounds: self.panel })
+        self.is_moving.then_some(ContentMask { bounds: self.panel })
     }
 }
 
@@ -441,7 +447,20 @@ impl Element for Layer {
             frame.prepaint_as_root(panel.origin, panel.size.into(), window, cx);
             frame
         });
-        let placed = Placed { spot, panel, frame };
+        let reach = self.in_system_frame.then(|| {
+            let arrow = spot.arrow.unwrap_or(panel.center().x);
+            let tip = point(arrow, panel.top() - px(Arrow::HEIGHT));
+            let largest = panel.union(&grown(panel, tip, Kind::LARGEST));
+            panel = grown(panel, tip, self.look.scale);
+            largest
+        });
+        let placed = Placed {
+            spot,
+            panel,
+            is_moving: frame.is_some() || (reach.is_some() && !self.look.is_still()),
+            frame,
+            reach,
+        };
         window.with_content_mask(placed.mask(), |window| {
             window.with_element_offset(placed.panel.origin - bounds.origin, |window| {
                 self.child.prepaint(window, cx);
@@ -471,9 +490,15 @@ impl Element for Layer {
         if let Some(frame) = &mut placed.frame {
             frame.paint(window, cx);
         }
+        if let Some(reach) = placed.reach {
+            // The surface of the panel is as large as what is on it. The
+            // system stretches the last picture when that changes, so this
+            // keeps it at one size.
+            window.paint_quad(fill(reach, black().opacity(0.001)));
+        }
         window.with_content_mask(placed.mask(), |window| self.child.paint(window, cx));
         let spot = placed.spot;
-        if let Some(arrow) = spot.arrow {
+        if let Some(arrow) = spot.arrow.filter(|_| !self.in_system_frame) {
             (self.arrow.down, self.arrow.look) = (spot.is_above, self.look);
             let foot = match spot.is_above {
                 true => placed.panel.bottom(),

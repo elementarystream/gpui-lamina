@@ -324,10 +324,14 @@ fn title(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    const ROOM: f32 = 2.;
     let quiet = p.overlay(0.5, 0.55);
+    // Some fonts are taller than a line, so what is cut off begins outside of it.
     let name = div()
         .overflow_hidden()
         .text_ellipsis()
+        .py(px(ROOM))
+        .my(px(-ROOM))
         .text_size(px(size::BASE))
         .line_height(px(16.))
         .font_weight(FontWeight::SEMIBOLD)

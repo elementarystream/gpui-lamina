@@ -368,11 +368,19 @@ pub struct Theme {
     pub palette: Palette,
     pub font: SharedString,
     pub mono: SharedString,
-    /// Fonts for scripts that the font lacks. macOS finds them itself.
+    /// Fonts for scripts that the font lacks. macOS and Windows find them themselves.
     fallbacks: Option<FontFallbacks>,
 }
 
 impl Global for Theme {}
+
+/// The first of the fonts that is installed, or else the last one.
+fn first_of(names: &[&'static str], installed: &[String]) -> SharedString {
+    let found = names
+        .iter()
+        .find(|name| installed.iter().any(|it| it == *name));
+    SharedString::from(*found.unwrap_or(&names[names.len() - 1]))
+}
 
 impl Theme {
     fn new(mode: Mode, cx: &App) -> Self {
@@ -384,7 +392,12 @@ impl Theme {
             mono: "Menlo".into(),
             fallbacks: None,
         };
-        if !cfg!(target_os = "macos") {
+        if cfg!(windows) {
+            // The font of the system is `.SystemUIFont` there too, and Windows finds
+            // fonts for other scripts itself. Only new versions have the first of these.
+            let installed = cx.text_system().all_font_names();
+            theme.mono = first_of(&["Cascadia Mono", "Consolas"], &installed);
+        } else if !cfg!(target_os = "macos") {
             theme.find_fonts(&cx.text_system().all_font_names());
         }
         theme
@@ -392,27 +405,23 @@ impl Theme {
 
     /// Chooses among the fonts that Linux distributions install.
     fn find_fonts(&mut self, installed: &[String]) {
-        let first = |names: &[&'static str]| {
-            let found = names
-                .iter()
-                .find(|name| installed.iter().any(|it| it == *name));
-            SharedString::from(*found.unwrap_or(&names[names.len() - 1]))
-        };
-        self.font = first(&[
+        let fonts = [
             "Inter",
             "Adwaita Sans",
             "Cantarell",
             "Ubuntu",
             "Noto Sans",
             "DejaVu Sans",
-        ]);
-        self.mono = first(&[
+        ];
+        let mono = [
             "JetBrains Mono",
             "Adwaita Mono",
             "Ubuntu Mono",
             "Noto Sans Mono",
             "DejaVu Sans Mono",
-        ]);
+        ];
+        self.font = first_of(&fonts, installed);
+        self.mono = first_of(&mono, installed);
         self.fallbacks = Some(FontFallbacks::from_fonts(
             [
                 "Noto Sans CJK KR",
@@ -530,6 +539,20 @@ mod tests {
                 assert!(contrast >= 4.5, "{contrast}: {text:?} on {background:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_first_installed_font_is_chosen() {
+        let installed = ["Arial", "Consolas", "Ubuntu Mono"].map(String::from);
+        assert_eq!(
+            first_of(&["Cascadia Mono", "Consolas"], &installed),
+            "Consolas"
+        );
+        assert_eq!(first_of(&["Consolas", "Arial"], &installed), "Consolas");
+        assert_eq!(
+            first_of(&["Inter", "DejaVu Sans"], &installed),
+            "DejaVu Sans"
+        );
     }
 
     #[test]
