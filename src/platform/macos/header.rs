@@ -41,6 +41,9 @@ const ROOM: &str = "room:";
 const SPACE: &str = "NSToolbarSpaceItem";
 const STRETCH: &str = "NSToolbarFlexibleSpaceItem";
 
+/// What a popover has round its contents, on one side of it for the arrow.
+const ROOM_OF_ARROW: f64 = 13.;
+
 /// The widest title. A longer one ends in dots.
 const TITLE_WIDTH: f64 = 320.;
 
@@ -416,9 +419,29 @@ struct Target {
 struct Shown {
     name: SharedString,
     popover: Retained<NSPopover>,
+    /// Behind the contents and in the arrow while the window is not active.
+    /// The glass of the popover is dark then, also in a light app.
+    ground: Retained<NSVisualEffectView>,
     place: Retained<NSView>,
     size: Size<Pixels>,
     in_full_screen: bool,
+}
+
+impl Shown {
+    fn settle(&self, is_active: bool, opacity: f32) {
+        // SAFETY: the view above it lives as long as the popover.
+        let content = unsafe { self.place.superview() };
+        if let Some(content) = content {
+            self.place.setFrame(content.safeAreaRect());
+        }
+        let Some(frame) = self.place.window() else {
+            return;
+        };
+        self.ground.setHidden(is_active || frame.isKeyWindow());
+        if opacity < 1. {
+            frame.setAlphaValue(opacity.into());
+        }
+    }
 }
 
 struct Inner {
@@ -437,6 +460,8 @@ struct Inner {
     target: RefCell<Option<Target>>,
     shown: RefCell<Option<Shown>>,
     spot: Cell<Option<(Size<Pixels>, PanelSpot)>>,
+    /// The opacity of the frame of the panel.
+    opacity: Cell<f32>,
     /// The button that lost its panel to the press that goes on. That press
     /// does not open the panel again.
     left: RefCell<Option<SharedString>>,
@@ -469,6 +494,7 @@ impl Bar {
             target: RefCell::default(),
             shown: RefCell::default(),
             spot: Cell::default(),
+            opacity: Cell::new(1.),
             left: RefCell::default(),
             height: Cell::new(px(HEIGHT)),
             is_waiting: Cell::default(),
@@ -508,6 +534,18 @@ impl Bar {
         let shown = self.0.shown.borrow();
         shown.as_ref().filter(|it| it.name == target.name)?;
         self.0.spot.get().map(|(_, spot)| spot)
+    }
+
+    /// Whether the frame of the panel with that name is there.
+    pub fn has_frame(&self, name: &SharedString) -> bool {
+        let shown = self.0.shown.borrow();
+        shown.as_ref().is_some_and(|it| it.name == *name)
+    }
+
+    /// Makes the frame of the panel as opaque as this.
+    pub fn fade(&self, opacity: f32) {
+        self.0.opacity.set(opacity);
+        self.0.sync_later();
     }
 
     /// Whether the window is in the Dock or hidden.
@@ -658,47 +696,62 @@ impl Inner {
         let Some((target, size)) = target.and_then(|it| it.size.map(|size| (it, size))) else {
             return false;
         };
-        let wide = |size: Size<Pixels>| {
+        let whole = |size: Size<Pixels>| {
             NSSize::new(
-                f64::from(f32::from(size.width)),
-                f64::from(f32::from(size.height)),
+                f64::from(f32::from(size.width)) + 2. * ROOM_OF_ARROW,
+                f64::from(f32::from(size.height)) + 2. * ROOM_OF_ARROW,
             )
         };
         let mut shown = self.shown.take();
         match &mut shown {
             Some(shown) if shown.size != size => {
-                shown.popover.setContentSize(wide(size));
+                // The contents have the new size at once.
+                shown.popover.setAnimates(false);
+                shown.popover.setContentSize(whole(size));
                 shown.size = size;
             }
             Some(_) => {}
-            None => shown = self.open(target.name, size, wide(size)),
+            None => shown = self.open(target.name, size, whole(size)),
+        }
+        if let Some(shown) = &shown {
+            shown.settle(self.window.isKeyWindow(), self.opacity.get());
         }
         let spot = shown.as_ref().map(|it| (it.size, self.spot_of(&it.place)));
         *self.shown.borrow_mut() = shown;
         self.spot.replace(spot) != spot
     }
 
-    fn open(&self, name: SharedString, size: Size<Pixels>, wide: NSSize) -> Option<Shown> {
+    fn open(&self, name: SharedString, size: Size<Pixels>, whole: NSSize) -> Option<Shown> {
         let mtm = self.delegate.mtm();
         let items = self.toolbar.items();
         let item = items
             .iter()
             .find(|it| name_of(&it.itemIdentifier()) == name)?;
-        let place =
-            NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0., 0.), wide));
+        let all = NSRect::new(NSPoint::new(0., 0.), whole);
+        let content = NSView::initWithFrame(NSView::alloc(mtm), all);
+        let place = NSView::initWithFrame(NSView::alloc(mtm), all);
+        let ground = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), all);
+        ground.setMaterial(NSVisualEffectMaterial::Popover);
+        ground.setState(NSVisualEffectState::Active);
+        ground.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        content.addSubview(&ground);
+        content.addSubview(&place);
         let controller = NSViewController::new(mtm);
-        controller.setView(&place);
+        controller.setView(&content);
         let popover = NSPopover::new(mtm);
         popover.setContentViewController(Some(&controller));
-        popover.setContentSize(wide);
-        // The contents could not follow it.
-        popover.setAnimates(false);
+        popover.setContentSize(whole);
+        popover.setHasFullSizeContent(true);
         // It would close at a press on its contents, which are not its own.
         popover.setBehavior(NSPopoverBehavior::ApplicationDefined);
         popover.showRelativeToToolbarItem(&item);
         popover.isShown().then_some(Shown {
             name,
             popover,
+            ground,
             place,
             size,
             in_full_screen: self.is_in_full_screen(),
@@ -707,6 +760,7 @@ impl Inner {
 
     fn close(&self, shown: Shown) {
         self.spot.set(None);
+        self.opacity.set(1.);
         if let Some(frame) = shown.place.window() {
             // The toolkit hides them; they must not close with the popover.
             for contents in frame.childWindows().iter().flatten() {
@@ -714,6 +768,8 @@ impl Inner {
                 contents.orderOut(None);
             }
         }
+        // Nothing of the panel is to be seen by now.
+        shown.popover.setAnimates(false);
         shown.popover.close();
     }
 

@@ -98,6 +98,9 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// No scale on the way is above this one.
+    pub const LARGEST: f32 = 1.03;
+
     fn comes_for(self) -> Duration {
         seconds(match self {
             Self::Popover => 500.,
@@ -317,6 +320,7 @@ mod tests {
         // It is larger for a while, as one of 266 points that has 272.
         let largest = Kind::Popover.comes(frame(16.)).scale;
         assert!((1.012..1.024).contains(&largest), "{largest}");
+        assert!(largest < Kind::LARGEST);
         assert!(Kind::Popover.comes(frame(31.)).is_still());
     }
 

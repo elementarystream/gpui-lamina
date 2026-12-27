@@ -5,7 +5,7 @@
 use super::drawn::Spots;
 use super::{HEIGHT, HeaderPanel, State};
 use crate::menu;
-use crate::motion::{Kind, Stage, gently};
+use crate::motion::{Kind, Look, Stage, gently};
 use crate::platform::header::Bar;
 use crate::popover::{Arrow, Layer, beside, cover, framed};
 use crate::theme::{palette, size};
@@ -127,8 +127,26 @@ fn body(
         .into_any_element()
 }
 
+/// Lets the panel go on its stage when it closes, whatever closes it.
+pub(super) fn go_gently(panel: &mut HeaderPanel, state: &Entity<State>, cx: &App) {
+    let Some(open) = &state.read(cx).open else {
+        return;
+    };
+    let back = {
+        let (focus, before) = (open.focus.clone(), open.before.clone());
+        move |window: &mut Window, cx: &mut App| {
+            if let Some(before) = &before
+                && focus.contains_focused(window, cx)
+            {
+                window.focus(before, cx);
+            }
+        }
+    };
+    panel.close = gently(&open.stage, Kind::Popover, back, panel.close.clone());
+}
+
 pub(super) fn drawn(
-    (id, mut panel): (SharedString, HeaderPanel),
+    (id, panel): (SharedString, HeaderPanel),
     spots: Spots,
     state: &Entity<State>,
     window: &Window,
@@ -148,22 +166,12 @@ pub(super) fn drawn(
         }
     };
     let look = open.stage.look(Kind::Popover, window);
-    let back = {
-        let (focus, before) = (open.focus.clone(), open.before.clone());
-        move |window: &mut Window, cx: &mut App| {
-            if let Some(before) = &before
-                && focus.contains_focused(window, cx)
-            {
-                window.focus(before, cx);
-            }
-        }
-    };
-    panel.close = gently(&open.stage, Kind::Popover, back, panel.close);
     let body = body(panel, open, leaves, window.viewport_size().height, cx);
     let (child, frame) = framed(body, look, &p);
     let layer = Layer {
         child,
         frame,
+        in_system_frame: false,
         look,
         place: Box::new(move |_, size, window, _| {
             let button = spots.of(&id)?;
@@ -178,7 +186,7 @@ pub(super) fn drawn(
 }
 
 pub(super) fn native(
-    (_, panel): (SharedString, HeaderPanel),
+    (id, panel): (SharedString, HeaderPanel),
     bar: Bar,
     state: &Entity<State>,
     window: &Window,
@@ -189,14 +197,29 @@ pub(super) fn native(
     };
     let first = first(&panel, open);
     let entered = open.entered.clone();
-    let (placed, painted) = (bar.clone(), bar.clone());
+    let (placed, painted, away) = (bar.clone(), bar.clone(), bar.clone());
     // A press that the window did not see, as one in a file dialog, comes from
     // far outside. So does the news that the window went away.
-    let leaves =
-        move |event: &MouseDownEvent, _: &Window| event.position.x > px(-100_000.) || bar.is_away();
+    let leaves = move |event: &MouseDownEvent, _: &Window| {
+        event.position.x > px(-100_000.) || away.is_away()
+    };
+    // The contents wait for the frame, which the system lets grow.
+    let mut look = match bar.has_frame(&id) {
+        true => open.stage.look(Kind::Popover, window),
+        false => Look::STILL,
+    };
+    if open.stage.goes() {
+        // Both fade where they are. The system would let its frame go by
+        // itself too, but it moves the contents along to another place.
+        look.scale = 1.;
+        bar.fade(look.opacity);
+    }
+    let body = body(panel, open, leaves, window.viewport_size().height, cx);
     let layer = Layer {
-        child: body(panel, open, leaves, window.viewport_size().height, cx),
+        child: div().opacity(look.opacity).child(body).into_any_element(),
         place: Box::new(move |_, size, _, _| placed.panel(size)),
+        in_system_frame: true,
+        look,
         painted: Box::new(move || painted.painted()),
         first,
         entered,

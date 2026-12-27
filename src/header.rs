@@ -340,13 +340,16 @@ impl RenderOnce for Header {
             open: None,
             spots: drawn::Spots::default(),
         });
-        let panel = self.take_panel();
+        let mut panel = self.take_panel();
         let p = crate::theme::palette(cx);
         for button in self.leading.iter_mut().chain(&mut self.groups).flatten() {
             button.ring = button.progress.map(|it| Ring::new(it, &p));
         }
         let (bar, spots) = state.update(cx, |state, _| (state.bar.clone(), state.spots.clone()));
         panel::follow(&state, panel.as_ref(), window, cx);
+        if let Some((_, panel)) = &mut panel {
+            panel::go_gently(panel, &state, cx);
+        }
         // As under a toolbar of the system whose content begins below it.
         let line = div().absolute().bottom_0().left_0().w_full().h(px(1.));
         let line = line.bg(p.separator);
