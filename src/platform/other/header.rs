@@ -29,6 +29,14 @@ impl Bar {
         match self.0 {}
     }
 
+    pub fn has_frame(&self, _: &SharedString) -> bool {
+        match self.0 {}
+    }
+
+    pub fn fade(&self, _: f32) {
+        match self.0 {}
+    }
+
     pub fn is_away(&self) -> bool {
         match self.0 {}
     }
