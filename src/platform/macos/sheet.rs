@@ -3,7 +3,8 @@
 //! the sheet in all that the system does to that. What is left of the surface
 //! lies over the sheet, not to be seen, and hands the pointer to the toolkit.
 //! The window under the sheet keeps the keyboard, whose editor the fields in
-//! the sheet are part of.
+//! the sheet are part of. To the system the sheet is no active window for that,
+//! and it has the smaller shadow of the others; no public API changes that.
 
 use super::alert::later;
 use super::header::on_screen;
@@ -20,9 +21,8 @@ use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, m
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow,
-    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
-    NSWindowDidDeminiaturizeNotification, NSWindowDidEndSheetNotification,
-    NSWindowDidResignKeyNotification, NSWindowOcclusionState, NSWindowOrderingMode,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSWindowDidEndSheetNotification, NSWindowOcclusionState, NSWindowOrderingMode,
     NSWindowStyleMask, NSWindowTitleVisibility, NSWindowWillBeginSheetNotification,
 };
 use objc2_foundation::{
@@ -39,8 +39,6 @@ use std::time::{Duration, Instant};
 struct Own {
     /// The view of the toolkit, under the sheet.
     view: Retained<NSView>,
-    /// It is about to go, and looks as if it had lost the keyboard by then.
-    goes: Cell<bool>,
 }
 
 define_class!(
@@ -76,14 +74,6 @@ define_class!(
         fn element_at(&self, place: NSPoint) -> Option<Retained<AnyObject>> {
             self.known_at(place)
         }
-
-        /// By this AppKit chooses the shadow, which is smaller for a window
-        /// without the keyboard. It has no public name; without it the shadow
-        /// would always be the smaller one.
-        #[unsafe(method(_hasActiveAppearanceIgnoringKeyFocus))]
-        fn looks_active(&self) -> bool {
-            self.is_active()
-        }
     }
 );
 
@@ -93,23 +83,6 @@ impl Frame {
         // SAFETY: NSView has the method, which returns an object or none.
         unsafe { msg_send![&known, accessibilityHitTest: place] }
     }
-
-    /// Whether the window under it or a sheet of that has the keyboard, as one
-    /// of AppKit would have it or be under the one that has.
-    fn is_active(&self) -> bool {
-        !self.ivars().goes.get() && self.sheetParent().is_some_and(has_keyboard)
-    }
-}
-
-/// Whether the window, one that it is a sheet of, or one of its sheets has the
-/// keyboard.
-fn has_keyboard(window: Retained<NSWindow>) -> bool {
-    let mut lowest = window;
-    while let Some(parent) = lowest.sheetParent() {
-        lowest = parent;
-    }
-    let mut all = std::iter::successors(Some(lowest), |it| it.attachedSheet());
-    all.any(|it| it.isKeyWindow())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,8 +148,6 @@ struct Inner {
     /// Whether another frame was waited for.
     has_waited: Cell<bool>,
     step: Cell<Step>,
-    /// Whether the shadow is that of an active window.
-    is_active: Cell<bool>,
     /// What to do once the contents are drawn as those of a sheet that goes.
     then: RefCell<Option<Then>>,
     observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
@@ -258,10 +229,7 @@ impl Shown {
         view.window()?;
         let mtm = MainThreadMarker::new()?;
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView;
-        let this = Frame::alloc(mtm).set_ivars(Own {
-            view: view.clone(),
-            goes: Cell::new(false),
-        });
+        let this = Frame::alloc(mtm).set_ivars(Own { view: view.clone() });
         // SAFETY: the initializer of NSWindow.
         let frame: Retained<Frame> = unsafe {
             msg_send![
@@ -301,7 +269,6 @@ impl Shown {
             moved: Cell::default(),
             has_waited: Cell::new(false),
             step: Cell::new(Step::New),
-            is_active: Cell::new(false),
             then: RefCell::default(),
             observers: RefCell::default(),
         });
@@ -429,8 +396,8 @@ fn surface(
 }
 
 impl Inner {
-    /// Follows what is above the sheet, where the keyboard goes, and whether
-    /// the window under it is to be seen.
+    /// Follows what is above the sheet, and whether the window under it is to be
+    /// seen.
     fn watch(self: &Rc<Self>) {
         let center = NSNotificationCenter::defaultCenter();
         let on = |name: &NSNotificationName, of: Option<&AnyObject>, act: fn(&Rc<Self>)| {
@@ -454,8 +421,6 @@ impl Inner {
             vec![
                 on(NSWindowWillBeginSheetNotification, own, Self::redraw_later),
                 on(NSWindowDidEndSheetNotification, own, Self::redraw_later),
-                on(NSWindowDidBecomeKeyNotification, None, Self::shade_later),
-                on(NSWindowDidResignKeyNotification, None, Self::shade_later),
                 // The toolkit puts the surface on its own window then, under
                 // the sheet.
                 on(
@@ -471,27 +436,6 @@ impl Inner {
             ]
         };
         *self.observers.borrow_mut() = all;
-    }
-
-    /// One window loses the keyboard before another one gets it.
-    fn shade_later(self: &Rc<Self>) {
-        let inner = Rc::downgrade(self);
-        later(move || {
-            if let Some(inner) = inner.upgrade()
-                && inner.step.get() == Step::Open
-            {
-                inner.shade();
-            }
-        });
-    }
-
-    /// Lets the system choose the shadow again if it is to be another one.
-    fn shade(&self) {
-        let is_active = self.frame.is_active();
-        if self.is_active.replace(is_active) != is_active {
-            self.frame.setHasShadow(false);
-            self.frame.setHasShadow(true);
-        }
     }
 
     /// The system can tell of a sheet while the toolkit is at work.
@@ -675,12 +619,9 @@ impl Inner {
         }
         self.take(&surface);
         self.carry(&surface);
-        // It is back once the sheet is in its place.
-        self.is_active.set(has_keyboard(window.clone()));
         topmost(window).beginSheet_completionHandler(&self.frame, None);
         if self.step.get() == Step::Comes {
             self.step.set(Step::Open);
-            self.shade();
         }
         Self::go_on();
         self.redraw();
@@ -828,8 +769,6 @@ impl Inner {
                     }
                 }
             }
-            self.frame.ivars().goes.set(true);
-            self.shade();
             if let Some(parent) = self.frame.sheetParent() {
                 parent.endSheet(&self.frame);
             }
