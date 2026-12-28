@@ -9,29 +9,8 @@ use std::cell::RefCell;
 
 struct Look {
     color: Retained<NSColor>,
-    holes: Vec<Hole>,
-}
-
-/// A part that stays as it is.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Hole {
-    pub place: NSRect,
-    /// From the upper left corner clockwise.
-    pub radii: [f64; 4],
-}
-
-impl Hole {
-    fn cut(&self, path: &NSBezierPath) {
-        let (from, size) = (self.place.origin, self.place.size);
-        let at = |x: f64, y: f64| NSPoint::new(from.x + x * size.width, from.y + y * size.height);
-        let corners = [at(0., 1.), at(1., 1.), at(1., 0.), at(0., 0.)];
-        path.moveToPoint(at(0., 0.5));
-        for (number, corner) in corners.into_iter().enumerate() {
-            let next = corners[(number + 1) % 4];
-            path.appendBezierPathWithArcFromPoint_toPoint_radius(corner, next, self.radii[number]);
-        }
-        path.closePath();
-    }
+    /// The parts that stay as they are.
+    holes: Vec<NSRect>,
 }
 
 define_class!(
@@ -49,7 +28,7 @@ define_class!(
             let look = self.ivars().borrow();
             let path = NSBezierPath::bezierPathWithRect(self.bounds());
             for hole in &look.holes {
-                hole.cut(&path);
+                path.appendBezierPathWithRect(*hole);
             }
             path.setWindingRule(NSWindingRule::EvenOdd);
             look.color.setFill();
@@ -95,7 +74,7 @@ impl Veil {
         self.0.setAlphaValue(strength.into());
     }
 
-    pub fn dress(&self, color: Retained<NSColor>, holes: Vec<Hole>) {
+    pub fn dress(&self, color: Retained<NSColor>, holes: Vec<NSRect>) {
         let mut look = self.0.ivars().borrow_mut();
         if look.color != color || look.holes != holes {
             *look = Look { color, holes };

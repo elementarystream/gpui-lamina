@@ -17,8 +17,8 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, Corners, Deferred, Div, ElementId, FocusHandle, FontWeight, Global,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    AnyElement, App, Bounds, Deferred, Div, ElementId, FocusHandle, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
     ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, WindowId, deferred, div, px, relative,
 };
@@ -544,7 +544,7 @@ fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut A
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Covered {
     pub height: Pixels,
-    pub holes: Vec<(Bounds<Pixels>, Corners<Pixels>)>,
+    pub holes: Vec<Bounds<Pixels>>,
 }
 
 /// Keeps the pointer from what is under a sheet.
@@ -582,13 +582,9 @@ pub(crate) fn veil(
         .justify_center()
         .p(px(MARGIN))
         .child(cloth().top(covered.height).left_0().right_0().bottom_0())
-        .children(covered.holes.into_iter().map(|(it, corners)| {
+        .children(covered.holes.into_iter().map(|it| {
             let place = cloth().left(it.left()).top(it.top());
-            let place = place.w(it.size.width).h(it.size.height);
-            let place = place.rounded_tl(corners.top_left);
-            let place = place.rounded_tr(corners.top_right);
-            let place = place.rounded_br(corners.bottom_right);
-            place.rounded_bl(corners.bottom_left)
+            place.w(it.size.width).h(it.size.height)
         }))
         .child(sheet);
     deferred(veil).with_priority(1)

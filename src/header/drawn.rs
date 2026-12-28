@@ -1,8 +1,7 @@
 //! The header that GPUI draws, with the measures of the system's on macOS 26.
 
 use super::{
-    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, OVER_SHEETS, Opens, TABS_HEIGHT,
-    TITLE, Tabs,
+    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, TABS_HEIGHT, TITLE, Tabs,
 };
 use crate::capsule::{self, BUTTON, Face};
 use crate::control::{self, focus_ring, glass, glass_shadow};
@@ -17,7 +16,7 @@ use crate::{Entry, Glyph, Palette, StatusDot, menu};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, Hsla,
+    App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div,
     point, px, size as area,
@@ -553,7 +552,6 @@ fn more(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let is_over = disabled && groups.iter().flatten().any(|it| it.over_sheets);
     let mut entries = Vec::new();
     for group in groups {
         if !entries.is_empty() {
@@ -570,7 +568,6 @@ fn more(
             if off { entry.disabled(true) } else { entry }
         }));
     }
-    let disabled = disabled && !is_over;
     let label = words(cx).more;
     let face = Face {
         icon: Some(Glyph::from(Icon::ChevronsRight).symbol("chevron.right.2")),
@@ -595,18 +592,7 @@ fn more(
         window,
         cx,
     );
-    let capsule = glass(div(), p, window).child(button);
-    div().flex_none().child(match is_over {
-        true => over_sheets(capsule),
-        false => capsule.child(marks.mark()).into_any_element(),
-    })
-}
-
-/// Draws a capsule over the veil of a sheet, with its whole shadow.
-fn over_sheets(capsule: Div) -> AnyElement {
-    deferred(capsule)
-        .with_priority(OVER_SHEETS)
-        .into_any_element()
+    glass(div(), p, window).child(marks.mark()).child(button)
 }
 
 /// How wide the title is with its whole text.
@@ -818,7 +804,6 @@ fn capsules(
         .enumerate()
         .map(|(number, (alone, part))| {
             let is_lone = part.len() == 1;
-            let is_over = disabled && part.iter().any(|it| it.over_sheets);
             let (name, group) = match side {
                 Side::Leading(group) => ("leading", group),
                 Side::Trailing(group) => ("trailing", group),
@@ -837,18 +822,15 @@ fn capsules(
             });
             let part: Vec<_> = part.collect();
             // The buttons keep off the edge that moves.
-            let capsule = glass(div(), p, window)
+            glass(div(), p, window)
                 .gap(px(capsule::GAP))
                 .map(|it| match side {
                     _ if room == 0. => it,
                     Side::Leading(_) => it.pr(px(1. + room)),
                     Side::Trailing(_) | Side::Search => it.pl(px(1. + room)),
                 })
-                .children(part);
-            match is_over {
-                true => over_sheets(capsule),
-                false => capsule.child(marks.mark()).into_any_element(),
-            }
+                .child(marks.mark())
+                .children(part)
         });
     div()
         .flex()

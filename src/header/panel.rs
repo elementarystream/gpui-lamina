@@ -152,7 +152,6 @@ pub(super) fn go_gently(panel: &mut HeaderPanel, state: &Entity<State>, cx: &App
 
 pub(super) fn drawn(
     (id, panel): (SharedString, HeaderPanel),
-    priority: usize,
     spots: Spots,
     state: &Entity<State>,
     window: &Window,
@@ -188,12 +187,11 @@ pub(super) fn drawn(
         first,
         entered,
     };
-    deferred(layer).with_priority(priority).into_any_element()
+    deferred(layer).with_priority(1).into_any_element()
 }
 
 pub(super) fn native(
     (id, panel): (SharedString, HeaderPanel),
-    priority: usize,
     bar: Bar,
     state: &Entity<State>,
     window: &Window,
@@ -236,7 +234,7 @@ pub(super) fn native(
     };
     // On a surface above the window, and with it above the popover.
     deferred(layer)
-        .with_priority(priority)
+        .with_priority(1)
         .beyond_window()
         .into_any_element()
 }

@@ -5,7 +5,7 @@
 //! cannot be entered twice. So drawing only notes what the header should be,
 //! and [`Inner::sync`] gives it to AppKit on a later turn of the main loop.
 
-use super::veil::{Hole, Veil};
+use super::veil::Veil;
 use super::{menu, symbol};
 use crate::header::{
     Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTab, HeaderTitle, Opens,
@@ -18,7 +18,7 @@ use crate::sheet::Covered;
 use block2::RcBlock;
 use gpui_kit::component::input::{self, InputEvent, InputState};
 use gpui_kit::{
-    App, AssetSource, AsyncWindowContext, Bounds, Context, Corners, Div, Entity, FocusHandle,
+    App, AssetSource, AsyncWindowContext, Bounds, Context, Div, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, Keystroke, Pixels, SharedString, Size,
     Styled as _, WeakFocusHandle, Window, div, point, px, size,
 };
@@ -60,9 +60,6 @@ const ROOM_OF_ARROW: f64 = 13.;
 
 /// After this a popover is there for sure. The system needs 0.55 seconds.
 const COMES: Duration = Duration::from_millis(600);
-
-/// The badge of a button, which is in the upper right corner of its glass.
-const BADGE_RADIUS: f64 = 6.;
 
 /// The widest title. A longer one ends in dots.
 const TITLE_WIDTH: f64 = 320.;
@@ -1735,10 +1732,9 @@ impl Inner {
             .contains(NSWindowStyleMask::FullScreen)
     }
 
-    /// Whether the place of the panel changed.
     /// Lays the veil over the toolbar and the title bar, and returns whether it
     /// covers something else now. As under a sheet of the system, the buttons
-    /// of the window stay as they are, and so do those that work over sheets.
+    /// of the window stay as they are.
     fn sync_veil(&self) -> bool {
         let close = self
             .window
@@ -1767,27 +1763,7 @@ impl Inner {
             let button = self.window.standardWindowButton(kind);
             if let Some(button) = button.filter(|it| !it.isHidden()) {
                 let place = bar.convertRect_fromView(button.bounds(), Some(&button));
-                holes.push(Hole {
-                    place: whole(place),
-                    radii: [0.; 4],
-                });
-            }
-        }
-        let wanted = self.wanted();
-        let items = self.toolbar.items();
-        for button in wanted.buttons().filter(|it| it.over_sheets) {
-            let item = items
-                .iter()
-                .find(|it| it.isVisible() && name_of(&it.itemIdentifier()) == button.id);
-            if let Some(view) = item.and_then(|it| Self::button_of(&it, &bar)) {
-                let place = whole(bar.convertRect_fromView(view.bounds(), Some(&view)));
-                let round = place.size.height.min(place.size.width) / 2.;
-                let has_badge = button.badge > 0 || button.marked;
-                let corner = if has_badge { BADGE_RADIUS } else { round };
-                holes.push(Hole {
-                    place,
-                    radii: [round, corner, round, round],
-                });
+                holes.push(whole(place));
             }
         }
         let covered = self.covered_by(&bar, &holes);
@@ -1800,7 +1776,7 @@ impl Inner {
     }
 
     /// The same places in the view of the toolkit.
-    fn covered_by(&self, bar: &NSView, holes: &[Hole]) -> Covered {
+    fn covered_by(&self, bar: &NSView, holes: &[NSRect]) -> Covered {
         let (Some(frame), Some(view)) = (bar.window(), on_screen(&self.view)) else {
             return Covered::default();
         };
@@ -1816,23 +1792,11 @@ impl Inner {
         };
         Covered {
             height: place(bar.bounds()).bottom().max(px(0.)),
-            holes: holes
-                .iter()
-                .map(|it| {
-                    let [top_left, top_right, bottom_right, bottom_left] =
-                        it.radii.map(|it| px(it as f32));
-                    let corners = Corners {
-                        top_left,
-                        top_right,
-                        bottom_right,
-                        bottom_left,
-                    };
-                    (place(it.place), corners)
-                })
-                .collect(),
+            holes: holes.iter().map(|it| place(*it)).collect(),
         }
     }
 
+    /// Whether the place of the panel changed.
     fn sync_panel(&self) -> bool {
         // The toolbar goes to another window in full screen, and the popover
         // does not follow it.

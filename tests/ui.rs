@@ -493,10 +493,9 @@ fn a_switch_goes_where_the_pointer_sends_it(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// A window whose header is off under a sheet but for one button.
+/// A window whose header is off under a sheet.
 struct Asked {
     log: Vec<SharedString>,
-    is_listed: bool,
     has_tabs: bool,
     focus: FocusHandle,
 }
@@ -511,26 +510,10 @@ impl Render for Asked {
                     .tabs_label("Pages"),
             );
         }
-        let say = |text: &'static str| {
-            cx.processor(move |this: &mut Self, (), _, cx| {
-                this.is_listed |= text == "waiting";
-                this.log.push(text.into());
-                cx.notify();
-            })
-        };
-        let (add, waiting, inside) = (say("add"), say("waiting"), say("inside"));
-        let content = Button::new("inside", "First").on_click(move |_, w, cx| inside((), w, cx));
-        let panel = self
-            .is_listed
-            .then(|| HeaderPanel::new(200., content, |_, _| {}));
-        let header = Header::new("header")
-            .group([HeaderButton::new("add", Icon::Plus, "Add")
-                .on_click(move |window, cx| add((), window, cx))])
-            .group([HeaderButton::new("waiting", Icon::Info, "Waiting")
-                .over_sheets()
-                .panel(panel)
-                .on_click(move |window, cx| waiting((), window, cx))])
-            .disabled(true);
+        let add = cx.processor(|this: &mut Self, (), _, _| this.log.push("add".into()));
+        let add = HeaderButton::new("add", Icon::Plus, "Add")
+            .on_click(move |window, cx| add((), window, cx));
+        let header = Header::new("header").group([add]).disabled(true);
         div()
             .size_full()
             .relative()
@@ -540,18 +523,17 @@ impl Render for Asked {
 }
 
 #[gpui_kit::test]
-fn a_header_button_works_over_a_sheet(cx: &mut TestAppContext) {
+fn a_header_is_off_under_a_sheet(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_lamina::draw_all();
         gpui_lamina::init(cx);
         cx.set_reduce_motion(true);
     });
     let mut page = None;
-    // The sheet reaches under the header and its panel.
+    // The sheet reaches under the header.
     let window = cx.open_window(size(px(640.), px(300.)), |window, cx| {
         let view = cx.new(|cx| Asked {
             log: Vec::new(),
-            is_listed: false,
             has_tabs: false,
             focus: cx.focus_handle(),
         });
@@ -565,13 +547,6 @@ fn a_header_button_works_over_a_sheet(cx: &mut TestAppContext) {
         assert_eq!(window.find("add").disabled(), Some(true));
         window.click("add", cx);
         assert!(page.read(cx).log.is_empty());
-        assert_ne!(window.find("waiting").disabled(), Some(true));
-        window.click("waiting", cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.find("panel").visible());
-        window.click("inside", cx);
-        assert_eq!(page.read(cx).log.join(" "), "waiting inside");
         page.update(cx, |it, cx| {
             it.has_tabs = true;
             cx.notify();
