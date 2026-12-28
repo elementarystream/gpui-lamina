@@ -2,8 +2,8 @@
 
 use crate::{Icon, icon, palette};
 use gpui_kit::{
-    App, Context, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Task, Transformation,
-    Window, div, percentage, px,
+    App, Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Task,
+    Transformation, Window, div, percentage, px,
 };
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,12 @@ impl Spinner {
         let turning = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FRAME).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let turn = |_: &mut Self, cx: &mut Context<Self>| {
+                    if !cx.reduce_motion() {
+                        cx.notify();
+                    }
+                };
+                if this.update(cx, turn).is_err() {
                     return;
                 }
             }
@@ -50,14 +55,14 @@ impl Render for Spinner {
 
 /// A spinner, which redraws by itself while it is shown. `id` tells it from
 /// others in the same view.
-pub fn spinner(
-    id: &'static str,
+pub fn spinner<I: Into<ElementId>>(
+    id: I,
     size: f32,
     color: Hsla,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement + use<> {
-    let spinner = window.use_keyed_state(id, cx, |_, cx| Spinner::new(cx));
+) -> impl IntoElement + use<I> {
+    let spinner = window.use_keyed_state(id.into(), cx, |_, cx| Spinner::new(cx));
     spinner.update(cx, |spinner, _| {
         spinner.size = size;
         spinner.color = color;

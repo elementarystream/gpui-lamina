@@ -53,6 +53,7 @@ struct Gallery {
     name: Entity<InputState>,
     search: Entity<InputState>,
     find: Entity<InputState>,
+    long: Entity<InputState>,
     is_shown: bool,
     fixed: Entity<InputState>,
     path: Entity<InputState>,
@@ -85,6 +86,10 @@ impl Gallery {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             find: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
+            long: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("/Users/somebody/Documents/disk image.iso")
+            }),
             is_shown: true,
             fixed: cx.new(|cx| InputState::new(window, cx).default_value("Fixed")),
             notes: cx
@@ -527,6 +532,37 @@ impl Gallery {
                     choose(),
                 ))
                 .into_any_element(),
+            row("Not all of them")
+                .child(Segmented::new(
+                    "some-segments",
+                    "Speed",
+                    self.speed,
+                    some_speeds(),
+                    choose(),
+                ))
+                .child(PopupButton::new(
+                    "some",
+                    "Speed",
+                    self.speed,
+                    some_speeds(),
+                    choose(),
+                ))
+                .into_any_element(),
+            row("In columns")
+                .child(
+                    div().w(px(220.)).child(
+                        RadioGroup::new("columns", "Speed", self.speed, some_speeds(), choose())
+                            .columns(2),
+                    ),
+                )
+                .into_any_element(),
+            row("A text for a long one")
+                .child(
+                    TextField::new(&self.long, "File")
+                        .width(150.)
+                        .shown("/Users/…/disk image.iso"),
+                )
+                .into_any_element(),
             row("Radio buttons")
                 .items_start()
                 .child(RadioGroup::new(
@@ -695,6 +731,17 @@ fn act(
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     let act = cx.processor(move |this: &mut Gallery, (), _, cx| act(this, cx));
     move |window, cx| act((), window, cx)
+}
+
+fn some_speeds() -> [Choice<Speed>; 3] {
+    [
+        Choice::new(Speed::Slow, "Slow").tone(Tone::Danger),
+        Choice::new(Speed::Normal, "Normal"),
+        Choice::new(Speed::Fast, "Fast")
+            .separated()
+            .disabled(true)
+            .tip("Not on this machine"),
+    ]
 }
 
 fn speeds() -> [Choice<Speed>; 3] {

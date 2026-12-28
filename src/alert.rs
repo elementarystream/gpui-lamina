@@ -12,6 +12,7 @@ use crate::platform;
 use crate::sheet::{MARGIN, RADIUS, veil};
 use crate::stay::Stay;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -213,7 +214,7 @@ impl RenderOnce for Alert {
         });
         if !is_native() {
             let stage = stay.read(cx).stage.clone();
-            let look = stage.look(Way::Alert, window);
+            let look = stage.look(Way::Alert, window, cx);
             // As that of the system, it is gone before the answer has its
             // effect.
             let answer: Answer = Rc::new(move |number, window, cx| {
@@ -361,6 +362,7 @@ impl Alert {
         let own = focus.clone();
         let body = div()
             .id(self.id.clone())
+            .test_support()
             .role(Role::AlertDialog)
             .aria_label(self.title)
             .aria_description(self.text)

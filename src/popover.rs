@@ -7,6 +7,7 @@ use crate::menu;
 use crate::motion::{Close, Kind, Look};
 use crate::stay::Stay;
 use crate::theme::{Palette, palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -130,7 +131,7 @@ impl RenderOnce for Popover {
             (
                 stay.focus.clone(),
                 stay.entered.clone(),
-                stay.stage.look(Kind::Popover, window),
+                stay.stage.look(Kind::Popover, window, cx),
                 stay.stage.goes(),
                 stay.gently(Kind::Popover, self.close),
             )
@@ -145,6 +146,7 @@ impl RenderOnce for Popover {
         let marked = button.clone();
         let panel = div()
             .id(self.id.clone())
+            .test_support()
             .role(Role::Dialog)
             .when_some(self.label, |it, label| it.aria_label(label))
             .occlude()

@@ -1,6 +1,7 @@
 //! How what floats over a window comes and goes. The curves are those of macOS
 //! 26: each was taken from its own menus, popovers, alerts and toolbars frame
-//! by frame, and fitted.
+//! by frame, and fitted. Where the user or a test wants no motion
+//! ([`App::reduce_motion`]), everything is in its place at once.
 
 use gpui_kit::{App, Window};
 use std::cell::Cell;
@@ -217,9 +218,9 @@ pub(crate) struct Stage {
 
 impl Stage {
     /// How it looks in this frame. To be called in each one that shows it.
-    pub fn look(&self, kind: Kind, window: &Window) -> Look {
+    pub fn look(&self, kind: Kind, window: &Window, cx: &App) -> Look {
         // It may begin to go before it is all there.
-        let (comes, goes) = self.looks(Instant::now(), kind, window);
+        let (comes, goes) = self.looks(Instant::now(), kind, window, cx);
         Look {
             scale: comes.scale * goes.scale,
             opacity: comes.opacity * goes.opacity,
@@ -231,8 +232,14 @@ impl Stage {
     /// As [`Self::look`] for what is in a frame of the system that came at
     /// that time. It goes in place: it only fades, also while it still grows.
     /// With it is how much of the frame is left.
-    pub fn look_in_place(&self, came: Instant, kind: Kind, window: &Window) -> (Look, f32) {
-        let (comes, goes) = self.looks(came, kind, window);
+    pub fn look_in_place(
+        &self,
+        came: Instant,
+        kind: Kind,
+        window: &Window,
+        cx: &App,
+    ) -> (Look, f32) {
+        let (comes, goes) = self.looks(came, kind, window, cx);
         let look = Look {
             opacity: comes.opacity * goes.opacity,
             ..comes
@@ -241,7 +248,10 @@ impl Stage {
     }
 
     /// On its way here, and on its way out. `came` counts in the first frame.
-    fn looks(&self, came: Instant, kind: Kind, window: &Window) -> (Look, Look) {
+    fn looks(&self, came: Instant, kind: Kind, window: &Window, cx: &App) -> (Look, Look) {
+        if cx.reduce_motion() {
+            return (Look::STILL, Look::STILL);
+        }
         let now = Instant::now();
         let came = self.came.get().unwrap_or(came);
         self.came.set(Some(came));
@@ -275,6 +285,10 @@ impl Stage {
         }
         self.goes.set(Some(Instant::now()));
         window.refresh();
+        if cx.reduce_motion() {
+            window.defer(cx, then);
+            return;
+        }
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor().timer(kind.goes_for()).await;

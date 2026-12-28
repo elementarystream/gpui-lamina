@@ -37,6 +37,12 @@ pub fn reduce_transparency() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
+/// Whether Tab stops at each control and not only at text fields: the user's
+/// choice under "Keyboard navigation".
+pub fn tabs_to_all() -> bool {
+    application().is_none_or(|it| it.isFullKeyboardAccessEnabled())
+}
+
 /// Shows the system's About panel. A program outside of a bundle has no
 /// property list that the panel could take the name and the version from.
 pub fn show_about(name: &str, version: &str) {

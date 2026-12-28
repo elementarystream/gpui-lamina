@@ -7,16 +7,18 @@ use crate::icons::{self, Spot};
 use crate::motion::Fade;
 use crate::platform;
 use crate::popover::Layer;
+use crate::text::Found;
 use crate::text::tip;
 use crate::theme::{Palette, palette, size};
 use crate::{Glyph, Icon, icon};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, Anchored, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, DispatchPhase,
     Div, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    RenderOnce, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
+    RenderOnce, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Toggled, WeakEntity, Window, anchored, canvas, deferred, div, point, px,
 };
 use std::cell::{Cell, RefCell};
@@ -484,6 +486,7 @@ fn close(state: &State, how: Option<(&Rc<Vec<Entry>>, bool)>, window: &mut Windo
             return None;
         };
         let before = menu.before.clone();
+        let how = how.filter(|_| !cx.reduce_motion());
         state.last = how.map(|(entries, chosen)| Last {
             menu,
             entries: entries.clone(),
@@ -509,6 +512,10 @@ fn choose_entry(
     cx: &mut App,
 ) {
     close(state, Some((entries, true)), window, cx);
+    if cx.reduce_motion() {
+        window.defer(cx, move |window, cx| action(window, cx));
+        return;
+    }
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(Fade::CHOICE).await;
@@ -787,9 +794,13 @@ fn row(
     p: &Palette,
     window: &Window,
     cx: &App,
-) -> Stateful<Div> {
+) -> Found {
     let faint = p.overlay(0.225, 0.295);
-    let row = div().id(index).flex_none().h(px(height(entry)));
+    let row = div()
+        .id(index)
+        .test_support()
+        .flex_none()
+        .h(px(height(entry)));
     let line = |text: &SharedString, size, weight| {
         let width = control::text_width(text, size, weight, window, cx);
         let line = div().min_w(width.ceil()).text_size(px(size));
@@ -1052,6 +1063,7 @@ fn list(
     );
     let list = div()
         .id(("menu", level))
+        .test_support()
         .role(Role::Menu)
         .when(is_open, |it| it.occlude())
         .flex()
@@ -1156,9 +1168,9 @@ fn press_key(
 /// Opens the menu of a button when the button goes down, so that a press can go
 /// on to an entry. `show` gets whether it is a press.
 pub(crate) fn opens_menu(
-    button: Stateful<Div>,
+    button: Found,
     show: impl Fn(bool, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Found {
     let show = Rc::new(show);
     let pressed = show.clone();
     button
@@ -1323,6 +1335,7 @@ impl RenderOnce for MenuButton {
         };
         let button = button
             .id(self.id)
+            .test_support()
             .relative()
             .role(role)
             .aria_label(spoken.clone())

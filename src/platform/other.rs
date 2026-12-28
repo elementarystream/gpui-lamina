@@ -14,6 +14,11 @@ pub fn reduce_transparency() -> bool {
     true
 }
 
+/// Whether Tab stops at each control and not only at text fields.
+pub fn tabs_to_all() -> bool {
+    true
+}
+
 pub fn show_about(_name: &str, _version: &str) {}
 
 pub fn adopt_menus(_window: &str, _help: &str) {}

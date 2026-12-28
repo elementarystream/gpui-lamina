@@ -5,6 +5,7 @@ use crate::form::Change;
 use crate::theme::palette;
 use crate::words::{fill, words};
 use crate::{Icon, IconButton, TextField};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -92,6 +93,7 @@ impl RenderOnce for Switch {
         };
         div()
             .id(self.id)
+            .test_support()
             .role(Role::Switch)
             .aria_label(self.label)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -122,6 +124,7 @@ pub struct PathField {
     label: SharedString,
     is_wrong: bool,
     disabled: bool,
+    shown: Option<SharedString>,
     choose: Choose,
 }
 
@@ -136,6 +139,7 @@ impl PathField {
             label: label.into(),
             is_wrong: false,
             disabled: false,
+            shown: None,
             choose: Rc::new(choose),
         }
     }
@@ -150,6 +154,12 @@ impl PathField {
     /// Whether there is nothing of use at the path.
     pub fn wrong(mut self, wrong: bool) -> Self {
         self.is_wrong = wrong;
+        self
+    }
+
+    /// As [`TextField::shown`].
+    pub fn shown(mut self, text: impl Into<SharedString>) -> Self {
+        self.shown = Some(text.into());
         self
     }
 }
@@ -168,6 +178,7 @@ impl RenderOnce for PathField {
                 div().flex_1().min_w_0().child(
                     TextField::new(&self.input, self.label.clone())
                         .wrong(self.is_wrong)
+                        .when_some(self.shown, TextField::shown)
                         .disabled(self.disabled),
                 ),
             )

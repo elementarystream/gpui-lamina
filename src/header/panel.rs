@@ -10,6 +10,7 @@ use crate::motion::{Kind, Look, Stage, gently};
 use crate::platform::header::Bar;
 use crate::popover::{Arrow, Layer, beside, cover, framed};
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -103,6 +104,7 @@ fn body(
     let stays = panel.stays;
     div()
         .id("panel")
+        .test_support()
         .role(Role::Dialog)
         .occlude()
         .w(px(panel.width))
@@ -166,7 +168,7 @@ pub(super) fn drawn(
             true
         }
     };
-    let look = open.stage.look(Kind::Popover, window);
+    let look = open.stage.look(Kind::Popover, window, cx);
     let body = body(panel, open, leaves, window.viewport_size().height, cx);
     let (child, frame) = framed(body, look, &p);
     let layer = Layer {
@@ -207,7 +209,7 @@ pub(super) fn native(
     // The contents wait for the frame, which the system lets grow.
     let look = match bar.frame_since(&id) {
         Some(came) => {
-            let (look, left) = open.stage.look_in_place(came, Kind::Popover, window);
+            let (look, left) = open.stage.look_in_place(came, Kind::Popover, window, cx);
             if open.stage.goes() {
                 // Both fade where they are. The system would let its frame go
                 // by itself too, but it moves the contents to another place.

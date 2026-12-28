@@ -2,11 +2,16 @@
 
 use crate::control;
 use crate::theme::{palette, size, theme};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, RenderOnce, Role, SharedString, Stateful,
+    IntoElement, ParentElement as _, Render, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+
+/// An element with an id that the UI tests of an app can find. Without the
+/// feature `test-support` of the toolkit it is the element itself.
+pub(crate) type Found = gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>>;
 
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
@@ -61,8 +66,12 @@ impl Render for Tip {
 
 /// A block that a screen reader reads as one text. Plain text of GPUI is not
 /// in the accessibility tree.
-pub fn said(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).role(Role::Label).aria_label(text)
+pub fn said(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Found {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(text)
 }
 
 /// The name of a group of values or rows.

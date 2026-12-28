@@ -5,13 +5,15 @@ use crate::control::{self, Part, focus_ring, glass, glass_ink};
 use crate::icons::{self, Spot};
 use crate::menu::{self, Entry, Menu, Place};
 use crate::progress::Ring;
+use crate::text::Found;
 use crate::text::tip;
 use crate::theme::{Palette, palette, size};
 use crate::{Glyph, StatusDot};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 use std::rc::Rc;
@@ -58,6 +60,7 @@ impl RenderOnce for Capsule {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         glass(div(), &palette(cx), window)
             .id(self.id)
+            .test_support()
             .gap(px(GAP))
             .when_some(self.label, |it, label| {
                 it.role(Role::Toolbar).aria_label(label)
@@ -95,13 +98,7 @@ pub(crate) struct Face {
 
 impl Face {
     /// `is_open` tells whether what the button opens is open.
-    pub fn show(
-        self,
-        id: SharedString,
-        is_open: bool,
-        p: &Palette,
-        window: &Window,
-    ) -> Stateful<Div> {
+    pub fn show(self, id: SharedString, is_open: bool, p: &Palette, window: &Window) -> Found {
         let name = SharedString::from(format!("{id}-ground"));
         let is_disc = !self.worded && !self.has_menu && !self.is_lone;
         let on = control::chosen(Part::Toggle, self.disabled, p, window);
@@ -168,6 +165,7 @@ impl Face {
         };
         div()
             .id(id)
+            .test_support()
             .group(name.clone())
             .relative()
             .flex_none()

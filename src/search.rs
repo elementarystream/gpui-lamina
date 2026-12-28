@@ -6,6 +6,7 @@ use crate::form::select_on_entry;
 use crate::icons::{self, Icon, Spot};
 use crate::theme::{palette, size};
 use crate::words::words;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -176,6 +177,7 @@ impl RenderOnce for SearchField {
         let clear = (has_text && !self.disabled).then(|| {
             div()
                 .id(("clear", self.input.entity_id()))
+                .test_support()
                 .role(Role::Button)
                 .aria_label(name)
                 .absolute()

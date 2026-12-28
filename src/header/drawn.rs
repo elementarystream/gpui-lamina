@@ -9,13 +9,15 @@ use crate::icons::{self, Icon, Spot};
 use crate::menu::{Menu, Place};
 use crate::motion::{room_left, unfolded};
 use crate::search::SearchField;
+use crate::text::Found;
 use crate::theme::{palette, size};
 use crate::words::words;
 use crate::{Entry, Glyph, Palette, StatusDot, menu};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div, point, px,
     size as area,
 };
@@ -325,6 +327,7 @@ fn slot(
     };
     let id = format!("header-search-{}", search.input.entity_id());
     let fold = window.use_keyed_state(SharedString::from(id), cx, |_, _| Fold::default());
+    let is_still = cx.reduce_motion();
     let (width, unfolded, moves) = fold.update(cx, |fold, _| {
         if fold
             .is_open
@@ -335,8 +338,9 @@ fn slot(
         }
         let done = fold
             .moves
+            .filter(|_| !is_still)
             .map_or(1., |(_, since)| unfolded(since.elapsed()));
-        if done >= 1. {
+        if done >= 1. || is_still {
             fold.moves = None;
         }
         let from = fold.moves.map_or(to, |(from, _)| from);
@@ -513,6 +517,7 @@ pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut Ap
         .collect();
     let row = div()
         .id("header-tabs")
+        .test_support()
         .role(Role::TabList)
         .absolute()
         .top(px(TOP))
@@ -540,7 +545,7 @@ fn tab(
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> Found {
     const RADIUS: f32 = 8.;
     let is_chosen = tab.id == tabs.chosen;
     let (icon, label) = match (window.is_window_active(), is_chosen) {
@@ -556,6 +561,7 @@ fn tab(
     let mark = icons::mark(tab.icon.clone(), Spot::Tab, icon, window).element;
     div()
         .id(id)
+        .test_support()
         .role(Role::Tab)
         .aria_label(tab.label.clone())
         .aria_selected(is_chosen)
@@ -632,9 +638,10 @@ struct Count {
 /// capsule follows; it has the room for a new one at once.
 fn room(key: SharedString, buttons: usize, window: &mut Window, cx: &mut App) -> f32 {
     let count = window.use_keyed_state(key, cx, |_, _| Count::default());
+    let is_still = cx.reduce_motion();
     let gone = count.update(cx, |count, _| {
         let went = count.buttons.saturating_sub(buttons) as f32;
-        if went > 0. {
+        if went > 0. && !is_still {
             count.gone = Some((went * (BUTTON + capsule::GAP), Instant::now()));
         } else if count.buttons < buttons {
             count.gone = None;
@@ -784,6 +791,7 @@ fn title(
         .child(title.status.clone());
     let face = div()
         .id(TITLE)
+        .test_support()
         .relative()
         .min_w(px(0.))
         .h(px(BUTTON))
@@ -828,7 +836,7 @@ fn title(
 
 /// Gives a button of the header its menu or its action.
 fn pressable(
-    face: impl FnOnce(bool, &Window) -> Stateful<Div>,
+    face: impl FnOnce(bool, &Window) -> Found,
     id: SharedString,
     label: SharedString,
     opens: Opens,

@@ -2,13 +2,14 @@
 //! measures and the colours of macOS 26.
 
 use crate::control;
+use crate::text::Found;
 use crate::theme::palette;
 use crate::words::words;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, black, div, px,
-    rgb,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, black, div, px, rgb,
 };
 
 const SIDE: f32 = 14.;
@@ -56,10 +57,11 @@ impl RenderOnce for WindowControls {
             let words = words(cx);
             [words.close, words.minimize, words.zoom]
         });
-        let button = |index: usize, color: u32| -> Stateful<Div> {
+        let button = |index: usize, color: u32| -> Found {
             let mark = control::window_mark(index, black().opacity(0.5));
             div()
                 .id((self.id.clone(), index))
+                .test_support()
                 .role(Role::Button)
                 .aria_label(labels[index].clone())
                 .size(px(SIDE))

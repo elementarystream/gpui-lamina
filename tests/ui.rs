@@ -1,0 +1,316 @@
+//! What the UI tests of an app rely on: they find each control by its id, and
+//! with `draw_all` and without motion, all that floats is there and gone at
+//! once.
+
+use gpui_kit::base::Root;
+use gpui_kit::component::input::InputState;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, TestAppContext,
+    Window, WindowHandle, div, px, size,
+};
+use gpui_lamina::form::Choice;
+use gpui_lamina::{
+    Alert, Button, Checkbox, Icon, IconButton, LinkButton, Notice, Popover, PopupButton,
+    RadioGroup, Segmented, Sheet, Slider, Stepper, Switch, TabStops, TextField, set_tab_stops,
+    sheet,
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Floats {
+    Sheet,
+    Alert,
+    Popover,
+}
+
+struct Page {
+    log: Vec<SharedString>,
+    chosen: usize,
+    floats: Option<Floats>,
+    first: Entity<InputState>,
+    second: Entity<InputState>,
+    focus: FocusHandle,
+}
+
+impl Page {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut input = |text: &'static str| {
+            let window = &mut *window;
+            cx.new(|cx| InputState::new(window, cx).default_value(text))
+        };
+        Self {
+            log: Vec::new(),
+            chosen: 0,
+            floats: None,
+            first: input("/a/long/path"),
+            second: input("4"),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.log.push(text.into());
+        cx.notify();
+    }
+}
+
+fn choices() -> [Choice<usize>; 4] {
+    [
+        Choice::new(0, "None"),
+        Choice::new(1, "Some").disabled(true).tip("Not now"),
+        Choice::new(2, "All").separated().spoken("All of them"),
+        Choice::new(3, "More"),
+    ]
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let choose = Rc::new(cx.processor(|this: &mut Self, value, _, cx| {
+            this.chosen = value;
+            cx.notify();
+        }));
+        let choose = || {
+            let choose = choose.clone();
+            move |value, window: &mut Window, cx: &mut App| choose(value, window, cx)
+        };
+        let say = |text: &'static str| cx.listener(move |this, _, _, cx| this.say(text, cx));
+        let leave = cx.processor(|this: &mut Self, (), _, cx| {
+            this.floats = None;
+            this.say("left", cx);
+        });
+        let leave = Rc::new(move |window: &mut Window, cx: &mut App| leave((), window, cx));
+        let (gone, away) = (leave.clone(), leave.clone());
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(TextField::new(&self.first, "Path").shown("/a/…/path"))
+            .child(Button::new("button", "Do it").on_click(say("button")))
+            .child(IconButton::new("icon", Icon::Plus, "Add").tip("Add (⌘N)"))
+            .child(LinkButton::new("link", "Back").on_click(say("link")))
+            .child(Checkbox::new("check", "Check", false).on_change(
+                cx.processor(|this: &mut Self, on: bool, _, cx| {
+                    this.say(format!("check {on}"), cx)
+                }),
+            ))
+            .child(Switch::new("switch", "Switch", true, |_, _, _| {}))
+            .child(Slider::new("slider", "Level", 0.5, |_, _, _| {}))
+            .child(
+                RadioGroup::new("radio", "How many", self.chosen, choices(), choose()).columns(2),
+            )
+            .child(Segmented::new(
+                "segments",
+                "How many",
+                self.chosen,
+                choices(),
+                choose(),
+            ))
+            .child(PopupButton::new(
+                "popup",
+                "How many",
+                self.chosen,
+                choices(),
+                choose(),
+            ))
+            .child(Stepper::new(
+                "step",
+                "Count",
+                &self.second,
+                cx.processor(|this: &mut Self, by: i32, _, cx| this.say(format!("step {by}"), cx)),
+            ))
+            .child(Notice::new("notice", "Something is wrong"));
+        div()
+            .size_full()
+            .relative()
+            .child(page)
+            .children(self.floats.map(|it| {
+                match it {
+                    Floats::Sheet => Sheet::plain(&self.focus, "Copy")
+                        .button(
+                            Button::new("cancel", "Cancel").on_click(move |_, window, cx| {
+                                let leave = leave.clone();
+                                sheet::leave(window, cx, move |window, cx| leave(window, cx));
+                            }),
+                        )
+                        .into_any_element(),
+                    Floats::Alert => Alert::new("alert", "Remove it?")
+                        .destructive("Remove", move |window, cx| gone(window, cx))
+                        .cancel("Cancel", |_, _| {})
+                        .into_any_element(),
+                    Floats::Popover => div()
+                        .id("place")
+                        .child(
+                            Popover::new(
+                                "popover",
+                                200.,
+                                move |window: &mut Window, cx: &mut App| away(window, cx),
+                            )
+                            .child("Inside"),
+                        )
+                        .into_any_element(),
+                }
+            }))
+    }
+}
+
+fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Page>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(640.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| Page::new(window, cx));
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn controls_are_found_by_their_ids(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for id in ["button", "icon", "link", "check", "switch", "slider"] {
+            assert!(window.find(id).visible(), "{id}");
+        }
+        for id in ["radio", "segments", "popup", "notice"] {
+            assert!(window.find(id).visible(), "{id}");
+        }
+        window.click("button", cx);
+        window.click("link", cx);
+        window.click("check", cx);
+        window.click(("step", 0_usize), cx);
+        window.click(("step", 1_usize), cx);
+        assert_eq!(
+            page.read(cx).log.join(" "),
+            "button link check true step -1 step 1"
+        );
+        assert_eq!(window.find("icon").label(), Some("Add"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_choice_that_is_disabled_is_left_out(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let id = |group: &'static str, index: usize| ElementId::from((group, index));
+        for group in ["radio", "segments"] {
+            page.update(cx, |it, _| it.chosen = 0);
+            window.render_frame(cx);
+            assert_eq!(window.find(id(group, 1)).disabled(), Some(true));
+            window.click(id(group, 1), cx);
+            assert_eq!(page.read(cx).chosen, 0);
+            assert_eq!(window.find(id(group, 2)).label(), Some("All of them"));
+            window.click(id(group, 0), cx);
+            window.press("right", cx);
+            assert_eq!(page.read(cx).chosen, 2, "{group}");
+            window.press("left", cx);
+            assert_eq!(page.read(cx).chosen, 0, "{group}");
+        }
+        // The one below it in two columns.
+        window.click(id("radio", 0), cx);
+        window.press("down", cx);
+        assert_eq!(page.read(cx).chosen, 2);
+        let (above, below) = (window.find(id("radio", 0)), window.find(id("radio", 2)));
+        assert_eq!(above.bounds().left(), below.bounds().left());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_menu_is_there_and_gone_at_once(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    let menu = ElementId::from(("menu", 0_usize));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("popup", cx);
+        assert_eq!(window.find(menu.clone()).role(), Some(Role::Menu));
+        // The separator is the third row.
+        let row = window.within(menu.clone()).find(3_usize);
+        assert_eq!(row.label(), Some("All"));
+        let row = window.within(menu.clone()).find_by_label("More");
+        assert_eq!(row.role(), Some(Role::MenuItem));
+        window.within(menu.clone()).click(3_usize, cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(menu).is_none());
+        assert_eq!(page.read(cx).chosen, 2);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn what_floats_is_there_and_gone_at_once(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    let floats: [(_, ElementId, ElementId); 2] = [
+        (Floats::Sheet, "sheet".into(), "cancel".into()),
+        (
+            Floats::Alert,
+            "alert".into(),
+            ("alert-button", 0_usize).into(),
+        ),
+    ];
+    for (what, id, button) in floats {
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |it, cx| {
+                it.floats = Some(what);
+                it.log.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find(id.clone()).visible());
+            window.click(button, cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(id).is_none());
+            assert_eq!(page.read(cx).log.join(" "), "left");
+        })
+        .unwrap();
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |it, cx| {
+            it.floats = Some(Floats::Popover);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("popover").role(), Some(Role::Dialog));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tab_stops_where_the_app_wants_it(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    for (stops, is_field) in [(TabStops::All, false), (TabStops::Fields, true)] {
+        cx.update(|cx| set_tab_stops(stops, cx));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            page.read(cx)
+                .first
+                .clone()
+                .update(cx, |it, cx| it.focus(window, cx));
+            window.render_frame(cx);
+            window.press("tab", cx);
+            assert_eq!(window.find("button").focused(), Some(!is_field));
+            let second = page.read(cx).second.read(cx);
+            assert_eq!(
+                gpui_kit::Focusable::focus_handle(second, cx).is_focused(window),
+                is_field
+            );
+        })
+        .unwrap();
+    }
+}

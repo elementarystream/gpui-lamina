@@ -6,6 +6,27 @@
 //!
 //! An app calls [`init`] once and serves [`icons::Icons`] as its assets. It
 //! brings its own colours with [`set_look`] and its own icons with [`Glyph`].
+//!
+//! # UI tests of an app
+//!
+//! With the feature `test-support` of `gpui-kit`, a test finds each control by
+//! the id that the app gave it. Call [`draw_all`] before the first window, so
+//! that nothing is left to the system, and `App::set_reduce_motion`, so that
+//! what floats is there and gone at once. The parts of a control have these
+//! ids:
+//!
+//! - a button of a [`RadioGroup`], a [`Segmented`] or a [`WindowControls`]:
+//!   `(id, index)`;
+//! - the arrows of a [`Stepper`]: `(id, 0)` for less, `(id, 1)` for more;
+//! - the button of a [`PathField`]: `("choose", input.entity_id())`; the one that
+//!   clears a [`SearchField`]: `("clear", input.entity_id())`; a field that is
+//!   disabled: `("fixed", input.entity_id())`;
+//! - a menu: `("menu", level)`, where a submenu is a level further, and in it
+//!   each row by its `index`, notes and separators counted;
+//! - a [`Sheet`]: `"sheet"`; a button of an [`Alert`]: `("alert-button", index)`
+//!   where the first is 0, the one that cancels 1, and the others follow;
+//! - in a [`Header`]: a button by its own id, `"header-title"`,
+//!   `"header-tab-<id>"`, the panel `"panel"`.
 
 pub mod alert;
 pub mod baseline;
@@ -47,6 +68,7 @@ use gpui as _;
 pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
+pub use control::{TabStops, set_tab_stops};
 pub use drawn::draw_all;
 pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,

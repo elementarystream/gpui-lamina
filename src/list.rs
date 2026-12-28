@@ -6,6 +6,7 @@ use crate::icons::{self, Icon, Spot, icon};
 use crate::sign::Tone;
 use crate::text::tip;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -179,6 +180,7 @@ impl RenderOnce for ListRow {
             }));
         div()
             .id(self.id)
+            .test_support()
             .role(Role::ListItem)
             .aria_label(self.name)
             .aria_selected(self.is_selected)

@@ -6,9 +6,9 @@ use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _, PathBuilder,
-    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, Window, black, canvas,
-    div, hsla, point, px, transparent_black, white,
+    Global, Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, Window,
+    black, canvas, div, hsla, point, px, transparent_black, white,
 };
 
 pub const HEIGHT: f32 = 24.;
@@ -60,6 +60,37 @@ pub(crate) fn wrong_edge(radius: f32, p: &Palette) -> Div {
     outline(radius, 1., 1., p.err)
 }
 
+/// Which controls Tab stops at. It always stops at text fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabStops {
+    /// At each control.
+    #[default]
+    All,
+    /// As the user has it in the settings of macOS, under "Keyboard
+    /// navigation". On other systems, at each control.
+    System,
+    /// At text fields only, as on macOS without that setting.
+    Fields,
+}
+
+impl Global for TabStops {}
+
+impl TabStops {
+    fn all(cx: &App) -> bool {
+        match cx.try_global::<Self>().copied().unwrap_or_default() {
+            Self::All => true,
+            Self::System => crate::platform::tabs_to_all(),
+            Self::Fields => false,
+        }
+    }
+}
+
+/// Chooses which controls Tab stops at, in every window.
+pub fn set_tab_stops(stops: TabStops, cx: &mut App) {
+    cx.set_global(stops);
+    cx.refresh_windows();
+}
+
 /// The focus of the control `id`, and whether to show its ring: only when the
 /// keyboard moved it there, not after a press.
 pub fn focus(
@@ -69,7 +100,8 @@ pub fn focus(
     cx: &mut App,
 ) -> (FocusHandle, bool) {
     let handle = window.use_keyed_state((id.into(), "focus"), cx, |_, cx| cx.focus_handle());
-    let handle = handle.read(cx).clone().tab_index(0).tab_stop(enabled);
+    let handle = handle.read(cx).clone().tab_index(0);
+    let handle = handle.tab_stop(enabled && TabStops::all(cx));
     let shown = enabled
         && handle.is_focused(window)
         && window.last_input_was_keyboard()

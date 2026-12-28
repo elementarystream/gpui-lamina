@@ -9,6 +9,7 @@ use crate::scroll;
 pub use crate::sign::Tone;
 use crate::theme::{palette, size, theme};
 use crate::{Glyph, Palette, icon};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -236,7 +237,7 @@ impl RenderOnce for Sheet {
         let stage = window.use_keyed_state("sheet-stage", cx, |_, _| Rc::new(Stage::default()));
         let stage = stage.read(cx).clone();
         Shown::note(&stage, window, cx);
-        let (look, goes) = (stage.look(Kind::Sheet, window), stage.goes());
+        let (look, goes) = (stage.look(Kind::Sheet, window, cx), stage.goes());
         let (dismiss, submit) = (self.dismiss, self.submit);
         let (height, body) = match self.content {
             Some((height, content)) => (
@@ -254,7 +255,8 @@ impl RenderOnce for Sheet {
         };
         let sheet = div()
             .id("sheet")
-            .role(Role::AlertDialog)
+            .test_support()
+            .role(Role::Dialog)
             .aria_label(self.title)
             .aria_description(self.under)
             // What is under the veil is out of reach for a screen reader, too.

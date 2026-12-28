@@ -7,7 +7,9 @@ static ALL: AtomicBool = AtomicBool::new(false);
 /// Lets GPUI draw the headers, the menus, the alerts and the icons on every
 /// system, as `LAMINA_HEADER`, `LAMINA_MENU`, `LAMINA_ALERT` and `LAMINA_ICONS`
 /// do with `drawn`. For the tests of an app, which can reach only what GPUI
-/// draws. Call it before a window opens; it holds for the whole program.
+/// draws. Call it before a window opens; it holds for the whole program. With
+/// `App::set_reduce_motion` of GPUI, all of that comes and goes at once, also
+/// where the clock of a test stands still.
 pub fn draw_all() {
     ALL.store(true, Ordering::Relaxed);
 }
