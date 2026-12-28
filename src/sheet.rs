@@ -366,10 +366,7 @@ impl Sheet {
             .when(goes || is_covered, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
         match native {
-            Some(native) => div()
-                .child(deferred(blind()).with_priority(1))
-                .child(over_window(sheet, &native, waits))
-                .into_any_element(),
+            Some(native) => over_blind(over_window(sheet, &native, waits)).into_any_element(),
             None => veil(sheet, look.veil, &p, window, cx).into_any_element(),
         }
     }
@@ -558,6 +555,13 @@ fn blind() -> Stateful<Div> {
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
+/// Covers the window for the pointer, under a sheet that the system shows. It
+/// goes by the place in the window, also on the surface of the sheet.
+fn over_blind(sheet: impl IntoElement) -> Div {
+    let blind = deferred(blind()).with_priority(1);
+    div().absolute().inset_0().child(blind).child(sheet)
+}
+
 /// Lays a veil over the window and `sheet` in its middle. `strength` is how
 /// much of the veil is there.
 pub(crate) fn veil(
@@ -588,4 +592,48 @@ pub(crate) fn veil(
         }))
         .child(sheet);
     deferred(veil).with_priority(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, size};
+
+    struct Under(usize);
+
+    impl Render for Under {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let press = cx.listener(|this, _, _, _| this.0 += 1);
+            let under = div().id("under").test_support().size_full();
+            div()
+                .size_full()
+                .relative()
+                .child(under.on_mouse_down(MouseButton::Left, press))
+                .when(self.0 > 0, |it| it.child(over_blind(div())))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn no_press_reaches_the_window_under_a_native_sheet(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut page = None;
+        let window = cx.open_window(size(px(300.), px(200.)), |window, cx| {
+            let view = cx.new(|_| Under(0));
+            page = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let page = page.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("under", cx);
+            assert_eq!(page.read(cx).0, 1);
+            page.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            window.click("under", cx);
+            assert_eq!(page.read(cx).0, 1);
+        })
+        .unwrap();
+    }
 }
