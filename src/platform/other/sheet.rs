@@ -1,6 +1,6 @@
 //! Sheets of the system are used on macOS only.
 
-use gpui_kit::{App, Pixels, Point, SharedString, Size, Window};
+use gpui_kit::{App, Bounds, Pixels, SharedString, Size, Window};
 
 enum Never {}
 
@@ -8,7 +8,7 @@ enum Never {}
 pub(crate) struct Shown(Never);
 
 impl Shown {
-    pub fn new(_: &SharedString, _: &Window, _: &App) -> Option<Self> {
+    pub fn new(_: &Window, _: &App) -> Option<Self> {
         None
     }
 
@@ -28,12 +28,12 @@ impl Shown {
         match self.0 {}
     }
 
-    pub fn dress(&self, _: &App) {
+    pub fn dress(&self, _: &SharedString, _: &App) {
         match self.0 {}
     }
 
-    pub fn place(&self) -> impl Fn(Size<Pixels>) -> Option<Point<Pixels>> + use<> {
-        |_| None
+    pub fn place(&self) -> impl Fn(Size<Pixels>, Bounds<Pixels>) -> Option<Bounds<Pixels>> + use<> {
+        |_, _| None
     }
 
     pub fn painted(&self) -> impl Fn() + use<> {

@@ -1,6 +1,7 @@
 //! Push buttons, words that act as one, and the borderless buttons of toolbars and rows.
 
 use crate::Glyph;
+use crate::around;
 use crate::control;
 use crate::icons::{Spot, mark};
 use crate::text::tip;
@@ -135,7 +136,7 @@ impl RenderOnce for Button {
         let (fill, pressed, text) = match self.kind {
             Kind::Plain => (p.control, p.control_pressed, p.control_text),
             // As AppKit, none stands out in a window that is not active.
-            Kind::Primary if !window.is_window_active() => {
+            Kind::Primary if !around::is_active(window) => {
                 (p.control, p.control_pressed, p.control_text)
             }
             Kind::Primary => (p.accent, p.accent_pressed(), p.on_accent),

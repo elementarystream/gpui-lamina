@@ -1,6 +1,7 @@
 //! Capsules of buttons, as in a toolbar of macOS 26: those of a drawn header,
 //! and those that an app puts over its contents.
 
+use crate::around;
 use crate::control::{self, Part, focus_ring, glass, glass_ink};
 use crate::icons::{self, Spot};
 use crate::menu::{self, Entry, Menu, Place};
@@ -135,8 +136,8 @@ impl Face {
             });
         let plain = glass_ink(self.disabled, p, window);
         let color = match self.color {
-            Some(color) if !self.disabled && window.is_window_active() => color,
-            _ if is_on && window.is_window_active() => on.ink,
+            Some(color) if !self.disabled && around::is_active(window) => color,
+            _ if is_on && around::is_active(window) => on.ink,
             _ => plain,
         };
         let has_icon = self.icon.is_some() || self.ring.is_some();

@@ -2,6 +2,7 @@
 //! buttons, text fields and steppers. Each shows the value that it gets and
 //! gives a new one to its handler.
 
+use crate::around;
 use crate::baseline::Line;
 use crate::control::{self, Part, bezel, focus_ring};
 use crate::menu::{Entry, MenuButton};
@@ -778,7 +779,7 @@ impl RenderOnce for TextField {
                 .when_some(self.content_type, Input::content_type)
                 .into_any_element(),
         };
-        control::field(focused && window.is_window_active(), &p)
+        control::field(focused && around::is_active(window), &p)
             .when(self.is_wrong, |it| {
                 it.child(control::wrong_edge(control::RADIUS, &p))
             })
@@ -847,7 +848,7 @@ impl RenderOnce for TextArea {
                 .aria_label(self.label)
                 .into_any_element(),
         };
-        control::field(focused && window.is_window_active(), &p)
+        control::field(focused && around::is_active(window), &p)
             .w_full()
             .h(px(self.height))
             .px(px(2.))
@@ -909,7 +910,7 @@ impl Stepper {
         let words = words(cx);
         let name = if up { words.increase } else { words.decrease };
         let disabled = self.disabled || !if up { self.ends.1 } else { self.ends.0 };
-        let color = match window.is_window_active() {
+        let color = match around::is_active(window) {
             true if disabled => p.text_disabled,
             true => p.control_text,
             false => p.overlay(0.46, 0.58),

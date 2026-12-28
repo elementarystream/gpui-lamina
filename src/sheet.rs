@@ -2,6 +2,7 @@
 //! message, there is [`crate::Alert`]. On a Mac it is a sheet of the system,
 //! with the contents that GPUI draws.
 
+use crate::around::{Around, Within};
 use crate::baseline::Line;
 use crate::control::{self, Float, cancels};
 use crate::drawn::is_drawn;
@@ -125,14 +126,16 @@ impl Sheet {
     }
 
     /// Adds to the body, which is as high as what is in it. Where the window is
-    /// too low for that, it scrolls between the header and the buttons.
+    /// too low for that, or the screen for a sheet of the system, it scrolls
+    /// between the header and the buttons.
     pub fn body(mut self, element: impl IntoElement) -> Self {
         self.body.push(element.into_any_element());
         self
     }
 
     /// Fills the sheet between its header and its buttons. The sheet is
-    /// `height` high, or as high as the window allows.
+    /// `height` high, or as high as the window allows, or the screen for a sheet
+    /// of the system.
     pub fn content(mut self, height: f32, element: impl IntoElement) -> Self {
         self.content = Some((height, element.into_any_element()));
         self
@@ -278,9 +281,10 @@ impl Sheet {
                     .flex_1()
                     .min_h_0()
                     .mt(px(16.))
-                    .border_t_1()
-                    .border_color(p.tile)
+                    .pt(px(1.))
+                    .relative()
                     .child(content)
+                    .child(line(&p))
                     .into_any_element(),
             ),
             None => (None, scrolling(self.body, &p, window, cx)),
@@ -346,9 +350,10 @@ impl Sheet {
                     .items_center()
                     .gap(px(8.))
                     .px(px(INSET))
-                    .py(px(20.))
-                    .border_t_1()
-                    .border_color(p.tile)
+                    .pt(px(21.))
+                    .pb(px(20.))
+                    .relative()
+                    .child(line(&p))
                     .children(self.leading)
                     .child(div().flex_1())
                     .child(
@@ -366,7 +371,7 @@ impl Sheet {
             .when(goes || is_covered, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
         match native {
-            Some(native) => over_blind(over_window(sheet, &native, waits)).into_any_element(),
+            Some(native) => over_blind(over_window(sheet, &native, goes, waits)).into_any_element(),
             None => veil(sheet, look.veil, &p, window, cx).into_any_element(),
         }
     }
@@ -420,7 +425,8 @@ impl Shown {
 /// Lets the sheet of the window, or the upper one of several, go as that of the
 /// system does, and then does `then`, in which the view leaves the sheet out.
 /// One that GPUI draws is gone at once when it is left out without this. For
-/// the buttons of a sheet and [`Sheet::on_dismiss`].
+/// the buttons of a sheet and [`Sheet::on_dismiss`]. While a sheet goes, another
+/// call does nothing, and drops its `then`.
 pub fn leave(
     window: &mut Window,
     cx: &mut App,
@@ -464,9 +470,9 @@ fn native(
     let state = window.use_keyed_state("sheet-native", cx, |_, _| None);
     let last: Option<Rc<platform::sheet::Shown>> = state.read(cx).clone();
     let last = last.filter(|it| !it.is_over() || stage.goes());
-    let shown = last.or_else(|| platform::sheet::Shown::new(title, window, cx).map(Rc::new));
+    let shown = last.or_else(|| platform::sheet::Shown::new(window, cx).map(Rc::new));
     if let Some(shown) = &shown {
-        shown.dress(cx);
+        shown.dress(title, cx);
     }
     state.update(cx, |state, _| state.clone_from(&shown));
     shown
@@ -479,17 +485,43 @@ fn screen(window: &Window, cx: &App) -> f32 {
 }
 
 /// The contents of a sheet of the system, above the window.
-fn over_window(sheet: impl IntoElement, native: &platform::sheet::Shown, waits: bool) -> Deferred {
+fn over_window(
+    sheet: impl IntoElement,
+    native: &platform::sheet::Shown,
+    goes: bool,
+    waits: bool,
+) -> Deferred {
     let place = native.place();
     let opacity = if native.is_ready() { 1. } else { 0. };
+    let around = Around {
+        is_native: true,
+        goes,
+    };
+    let sheet = Within(around, sheet.into_any_element());
     let layer = Layer {
         child: div().opacity(opacity).child(sheet).into_any_element(),
-        place: Box::new(move |_, size, _, _| place(size).filter(|_| !waits).map(Into::into)),
+        place: Box::new(move |_, size, window, _| {
+            // The sheet below has to be there first.
+            let area = window.content_mask().bounds;
+            let place = (!waits).then(|| place(size, area)).flatten()?;
+            Some(place.origin.into())
+        }),
         painted: Box::new(native.painted()),
-        in_system_frame: true,
+        system_frame: Some(1.),
         ..Layer::default()
     };
     deferred(layer).with_priority(1).beyond_window()
+}
+
+/// A line at the upper edge of a part of the sheet, up to the rim of that.
+fn line(p: &Palette) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left(px(1.))
+        .right(px(1.))
+        .h(px(1.))
+        .bg(p.tile)
 }
 
 /// The body of a sheet, which scrolls when there is no room for it. A line parts
@@ -497,15 +529,7 @@ fn over_window(sheet: impl IntoElement, native: &platform::sheet::Shown, waits: 
 fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
     let scroll = window.use_keyed_state("sheet-scroll", cx, |_, _| ScrollHandle::new());
     let scroll = scroll.read(cx).clone();
-    let line = (scroll.offset().y < px(0.)).then(|| {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(1.))
-            .bg(p.tile)
-    });
+    let line = (scroll.offset().y < px(0.)).then(|| line(p));
     let body = div()
         .flex()
         .flex_col()

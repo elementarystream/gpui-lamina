@@ -2,6 +2,7 @@
 //! macOS 26: 24 points tall, a borderless translucent fill and corners of
 //! about 6 points.
 
+use crate::around;
 use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -111,7 +112,7 @@ pub fn focus(
     let shown = enabled
         && handle.is_focused(window)
         && window.last_input_was_keyboard()
-        && window.is_window_active();
+        && around::is_active(window);
     (handle, shown)
 }
 
@@ -149,7 +150,7 @@ pub fn glass<E: Styled>(element: E, p: &Palette, window: &Window) -> E {
 
 /// The ground of glass alone, with corners of that `radius`.
 pub(crate) fn glass_plate<E: Styled>(element: E, radius: f32, p: &Palette, window: &Window) -> E {
-    let (fill, rim, shadow) = match window.is_window_active() {
+    let (fill, rim, shadow) = match around::is_active(window) {
         true => (p.glass, p.glass_rim, glass_shadow(p)),
         false => (p.overlay(0.051, 0.094), transparent_black(), Vec::new()),
     };
@@ -172,7 +173,7 @@ pub(crate) fn glass_shadow(p: &Palette) -> Vec<BoxShadow> {
 
 /// What an icon or a word in a capsule is drawn in.
 pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
-    match (disabled, window.is_window_active()) {
+    match (disabled, around::is_active(window)) {
         (true, _) => p.text_disabled,
         (false, true) => p.control_text,
         (false, false) => p.overlay(0.26, 0.278),
@@ -440,7 +441,7 @@ pub(crate) struct Chosen {
 }
 
 pub(crate) fn chosen(part: Part, disabled: bool, p: &Palette, window: &Window) -> Chosen {
-    let (fill, ink) = match (window.is_window_active(), disabled) {
+    let (fill, ink) = match (around::is_active(window), disabled) {
         // A little off the accent of a button.
         (true, false) => (p.accent.blend(p.overlay(0.024, 0.025)), p.on_accent),
         (true, true) => (p.accent_disabled(), p.on_accent.opacity(0.5)),

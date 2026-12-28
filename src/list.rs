@@ -1,6 +1,7 @@
 //! The rows of a list or a sidebar.
 
 use crate::Glyph;
+use crate::around;
 use crate::control::{self, focus_ring};
 use crate::icons::{self, Icon, Spot, icon};
 use crate::sign::Tone;
@@ -130,7 +131,7 @@ impl RenderOnce for ListRow {
         let pressable = self.click.is_some() && !self.disabled;
         let (focus, ring) = control::focus(self.id.clone(), pressable, window, cx);
         // The colour goes in a window that is not active.
-        let is_active = window.is_window_active() && !self.is_resting;
+        let is_active = around::is_active(window) && !self.is_resting;
         let (ground, mark) = match (self.is_selected, is_active) {
             (false, _) => (None, p.text2),
             (true, true) => (Some(p.accent_tint), p.accent_text),

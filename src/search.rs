@@ -1,6 +1,7 @@
 //! The search field.
 
 use crate::Glyph;
+use crate::around;
 use crate::control;
 use crate::form::select_on_entry;
 use crate::icons::{self, Icon, Spot};
@@ -229,7 +230,7 @@ impl RenderOnce for SearchField {
             .aria_label(self.label);
         let field = match shape.in_bar {
             true => control::glass_plate(div().relative(), radius, &p, window),
-            false => control::round_field(radius, focused && window.is_window_active(), &p),
+            false => control::round_field(radius, focused && around::is_active(window), &p),
         };
         field
             .h(px(shape.height))

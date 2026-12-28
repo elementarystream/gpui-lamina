@@ -176,7 +176,8 @@ pub(super) fn drawn(
     let layer = Layer {
         child,
         frame,
-        in_system_frame: false,
+        system_frame: None,
+        is_beyond: false,
         look,
         place: Box::new(move |_, size, window, _| {
             let button = spots.of(&id)?;
@@ -225,7 +226,7 @@ pub(super) fn native(
     let layer = Layer {
         child: div().opacity(look.opacity).child(body).into_any_element(),
         place: Box::new(move |_, size, _, _| placed.panel(size)),
-        in_system_frame: true,
+        system_frame: Some(Kind::LARGEST),
         look,
         painted: Box::new(move || painted.painted()),
         first,
