@@ -1755,13 +1755,15 @@ impl Inner {
             bar.backingAlignedRect_options(it, NSAlignmentOptions::AlignAllEdgesOutward)
         };
         let mut holes = Vec::new();
+        // They are away in full screen, but not hidden.
+        let has_buttons = !self.is_in_full_screen();
         for kind in [
             NSWindowButton::CloseButton,
             NSWindowButton::MiniaturizeButton,
             NSWindowButton::ZoomButton,
         ] {
             let button = self.window.standardWindowButton(kind);
-            if let Some(button) = button.filter(|it| !it.isHidden()) {
+            if let Some(button) = button.filter(|it| has_buttons && !it.isHidden()) {
                 let place = bar.convertRect_fromView(button.bounds(), Some(&button));
                 holes.push(whole(place));
             }
