@@ -1074,7 +1074,9 @@ fn press_key(
     match key {
         "left" if is_beside => relight(state, cx, |it| *it = lit),
         "left" if lit.len() > 1 => relight(state, cx, |it| *it = lit[..lit.len() - 1].to_vec()),
-        "escape" => close(state, Some((&all, false)), window, cx),
+        _ if control::cancels(&event.keystroke) => {
+            close(state, Some((&all, false)), window, cx);
+        }
         "up" => step(false, cx),
         "down" => step(true, cx),
         "enter" | "space" | "right" => {

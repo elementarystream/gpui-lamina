@@ -2,7 +2,7 @@
 //! message, there is [`crate::Alert`].
 
 use crate::baseline::Line;
-use crate::control::drop_shadow;
+use crate::control::{cancels, drop_shadow};
 use crate::motion::{Kind, Stage};
 pub use crate::sign::Tone;
 use crate::theme::{palette, size, theme};
@@ -11,8 +11,9 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px, relative,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
+    relative,
 };
 
 type Action = Box<dyn Fn(&mut Window, &mut App)>;
@@ -39,7 +40,8 @@ fn colors(tone: Tone, p: &Palette) -> (Hsla, Hsla) {
 pub struct Sheet {
     title: SharedString,
     under: SharedString,
-    icon: Glyph,
+    icon: Option<Glyph>,
+    beside: Vec<AnyElement>,
     tone: Tone,
     width: f32,
     body: Vec<AnyElement>,
@@ -61,9 +63,18 @@ impl Sheet {
         title: impl Into<SharedString>,
     ) -> Self {
         Self {
+            icon: Some(icon.into()),
+            ..Self::plain(focus, title)
+        }
+    }
+
+    /// The same without an icon.
+    pub fn plain(focus: &FocusHandle, title: impl Into<SharedString>) -> Self {
+        Self {
             title: title.into(),
             under: SharedString::default(),
-            icon: icon.into(),
+            icon: None,
+            beside: Vec::new(),
             tone: Tone::Neutral,
             width: 460.,
             body: Vec::new(),
@@ -81,6 +92,13 @@ impl Sheet {
         self
     }
 
+    /// A control at the right of the title, for what the whole sheet is about.
+    pub fn beside_title(mut self, element: impl IntoElement) -> Self {
+        self.beside.push(element.into_any_element());
+        self
+    }
+
+    /// Colours the icon.
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
         self
@@ -91,6 +109,8 @@ impl Sheet {
         self
     }
 
+    /// Adds to the body, which is as high as what is in it. Where the window is
+    /// too low for that, it scrolls between the header and the buttons.
     pub fn body(mut self, element: impl IntoElement) -> Self {
         self.body.push(element.into_any_element());
         self
@@ -114,7 +134,7 @@ impl Sheet {
         self
     }
 
-    /// What Escape does.
+    /// What Escape does, and ⌘. on a Mac.
     pub fn on_dismiss(mut self, dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.dismiss = Some(Box::new(dismiss));
         self
@@ -129,7 +149,7 @@ impl Sheet {
     /// The icon, and beside it the title over the second line. The ink of the
     /// two lines, from the capitals to the last baseline, is centred on the
     /// icon; a second line that wraps grows down.
-    fn header(&self, window: &Window, cx: &App) -> Div {
+    fn header(&mut self, window: &Window, cx: &App) -> Div {
         let p = palette(cx);
         let font = theme(cx).ui_font();
         let (background, color) = colors(self.tone, &p);
@@ -141,7 +161,10 @@ impl Sheet {
             true => title.baseline,
             false => title.height + TITLE_GAP + under.baseline,
         };
-        let top = (TILE - (bottom - title.cap_top())) / 2. - title.cap_top();
+        let top = match self.icon {
+            Some(_) => (TILE - (bottom - title.cap_top())) / 2. - title.cap_top(),
+            None => 0.,
+        };
         let texts = div()
             .flex_1()
             .min_w_0()
@@ -162,27 +185,43 @@ impl Sheet {
                         .child(self.under.clone()),
                 )
             });
-        let tile = div()
-            .size(px(TILE))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(10.))
-            .bg(background)
-            .child(icon(self.icon.clone(), 22., color));
+        let has_icon = self.icon.is_some();
+        let tile = self.icon.take().map(|it| {
+            div()
+                .size(px(TILE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(10.))
+                .bg(background)
+                .child(icon(it, 22., color))
+        });
+        let beside = (!self.beside.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                // In the middle of the icon, or else of the two lines.
+                .when(has_icon, |it| it.h(px(TILE)))
+                .children(std::mem::take(&mut self.beside))
+        });
         div()
             .flex()
+            .flex_none()
+            .when(!has_icon, |it| it.items_center())
             .gap(px(14.))
             .px(px(INSET))
             .pt(px(INSET))
-            .child(tile)
+            .children(tile)
             .child(texts)
+            .children(beside)
     }
 }
 
 impl RenderOnce for Sheet {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
         let header = self.header(window, cx);
         // Its size stays, as its contents have theirs.
@@ -198,19 +237,10 @@ impl RenderOnce for Sheet {
                     .mt(px(16.))
                     .border_t_1()
                     .border_color(p.tile)
-                    .child(content),
+                    .child(content)
+                    .into_any_element(),
             ),
-            None => (
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .px(px(INSET))
-                    .pt(px(16.))
-                    .pb(px(18.))
-                    .children(self.body),
-            ),
+            None => (None, scrolling(self.body, &p, window, cx)),
         };
         let sheet = div()
             .id("sheet")
@@ -222,7 +252,7 @@ impl RenderOnce for Sheet {
             .tab_group()
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let action = match event.keystroke.key.as_str() {
-                    "escape" => &dismiss,
+                    _ if cancels(&event.keystroke) => &dismiss,
                     "enter" => &submit,
                     _ => return,
                 };
@@ -264,6 +294,49 @@ impl RenderOnce for Sheet {
             .focus_trap("sheet", &self.focus);
         veil(sheet, look.veil, &p)
     }
+}
+
+/// The body of a sheet, which scrolls when there is no room for it. A line parts
+/// it from the header then, as soon as it goes under that.
+fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut App) -> AnyElement {
+    let scroll = window.use_keyed_state("sheet-scroll", cx, |_, _| ScrollHandle::new());
+    let scroll = scroll.read(cx).clone();
+    let line = (scroll.offset().y < px(0.)).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(1.))
+            .bg(p.tile)
+    });
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(12.))
+        .px(px(INSET))
+        .pt(px(6.))
+        .pb(px(18.))
+        .children(body);
+    let scrolls = div()
+        .id("sheet-body")
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .child(body);
+    div()
+        .relative()
+        // The rest of the way from the header.
+        .mt(px(10.))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(scrolls)
+        .children(line)
+        .into_any_element()
 }
 
 /// Lays a veil over the window and `sheet` in its middle. `strength` is how

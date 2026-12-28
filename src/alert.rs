@@ -370,7 +370,7 @@ impl Alert {
                 // Nothing under the veil gets a key.
                 cx.stop_propagation();
                 let number = match event.keystroke.key.as_str() {
-                    "escape" => cancel,
+                    _ if control::cancels(&event.keystroke) => cancel,
                     // On a button, Return is for the button.
                     "enter" if own.is_focused(window) => default,
                     _ => return,

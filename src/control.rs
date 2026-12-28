@@ -6,9 +6,9 @@ use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Hsla, IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle, Pixels,
-    Point, SharedString, StrokeOptions, Styled, TextRun, Window, black, canvas, div, hsla, point,
-    px, transparent_black, white,
+    Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _, PathBuilder,
+    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, Window, black, canvas,
+    div, hsla, point, px, transparent_black, white,
 };
 
 pub const HEIGHT: f32 = 24.;
@@ -303,6 +303,12 @@ pub(crate) fn label(text: SharedString, scale: f32, window: &Window, cx: &App) -
 /// The body of a push button, a pop-up or a stepper.
 pub fn bezel<E: Styled>(element: E, p: &Palette) -> E {
     element.rounded(px(RADIUS)).bg(p.control)
+}
+
+/// Whether a key cancels: Escape, and ⌘. on a Mac.
+pub(crate) fn cancels(key: &Keystroke) -> bool {
+    let is_period = key.key == "." && key.modifiers == Modifiers::command();
+    key.key == "escape" || cfg!(target_os = "macos") && is_period
 }
 
 /// The body of a text field, with its ring while it has the keyboard. Its edge

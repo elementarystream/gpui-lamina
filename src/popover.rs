@@ -1,7 +1,7 @@
 //! A panel with an arrow beside what opened it, as a popover of macOS 26. It
 //! takes no room and lies over the rest of the window.
 
-use crate::control::{Float, float, float_edges};
+use crate::control::{self, Float, float, float_edges};
 use crate::header::PanelSpot;
 use crate::menu;
 use crate::motion::{Close, Kind, Look};
@@ -166,7 +166,7 @@ impl RenderOnce for Popover {
                 outside(window, cx);
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
+                if control::cancels(&event.keystroke) {
                     escape(window, cx);
                     cx.stop_propagation();
                 }

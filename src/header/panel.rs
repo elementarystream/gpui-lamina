@@ -4,6 +4,7 @@
 
 use super::drawn::Spots;
 use super::{HEIGHT, HeaderPanel, State};
+use crate::control;
 use crate::menu;
 use crate::motion::{Kind, Look, Stage, gently};
 use crate::platform::header::Bar;
@@ -115,7 +116,7 @@ fn body(
             }
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
+            if control::cancels(&event.keystroke) {
                 escape(window, cx);
                 cx.stop_propagation();
             }
