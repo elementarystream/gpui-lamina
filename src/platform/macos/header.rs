@@ -236,6 +236,14 @@ define_class!(
             }
         }
 
+        #[unsafe(method(menuOpens:))]
+        fn menu_opens(&self, notification: &NSNotification) {
+            let menu = notification.object();
+            if let Some(menu) = menu.and_then(|it| it.downcast::<NSMenu>().ok()) {
+                self.renew(&menu);
+            }
+        }
+
         #[unsafe(method(pressTitle:))]
         fn press_title(&self, button: &NSButton) {
             if let Some(inner) = self.inner() {
@@ -245,10 +253,8 @@ define_class!(
 
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
-            let name = item.representedObject();
-            let name = name.and_then(|it| it.downcast::<NSString>().ok());
-            if let (Some(inner), Some(name)) = (self.inner(), name) {
-                inner.choose(&name.to_string().into(), item.tag() as usize);
+            if let (Some(inner), Some(name)) = (self.inner(), self.name_of_entry(item)) {
+                inner.choose(&name.into(), item.tag() as usize);
             }
         }
     }
@@ -471,6 +477,75 @@ impl Delegate {
         view
     }
 
+    /// The `»` menu shows copies of the entries. The system keeps them from one
+    /// time to the next, so they get here what changed. It takes their state
+    /// away after it told that the menu opens.
+    fn renew(&self, menu: &NSMenu) {
+        let Some(inner) = self.inner() else {
+            return;
+        };
+        let items = inner.toolbar.items();
+        let mut states = Vec::new();
+        for copy in menu.itemArray() {
+            if let Some(menu) = copy.submenu() {
+                let name = menu
+                    .itemArray()
+                    .iter()
+                    .find_map(|it| self.name_of_entry(&it));
+                if let Some(name) = name {
+                    self.renew_opening(&copy, &name, &inner.wanted());
+                }
+                continue;
+            }
+            let item = copy.representedObject();
+            let item = item.and_then(|it| it.downcast::<NSToolbarItem>().ok());
+            let Some(item) = item.filter(|it| items.containsObject(it)) else {
+                continue;
+            };
+            copy.setTitle(&item.label());
+            copy.setImage(item.image().as_deref());
+            if let Some(entry) = item.menuFormRepresentation() {
+                states.push((copy, entry.state()));
+            }
+        }
+        if states.is_empty() {
+            return;
+        }
+        let set = RcBlock::new(move || {
+            for (copy, state) in &states {
+                copy.setState(*state);
+            }
+        });
+        // SAFETY: a constant of Foundation. The block runs on this thread.
+        unsafe {
+            let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+            NSRunLoop::mainRunLoop().performInModes_block(&modes, &set);
+        }
+    }
+
+    /// The same for what opens a menu.
+    fn renew_opening(&self, copy: &NSMenuItem, name: &str, header: &Header) {
+        let title = header.title.as_ref().filter(|_| name == TITLE);
+        let button = header.buttons().find(|it| it.id == name);
+        let (label, opens, off) = match (title, button) {
+            (Some(it), _) => (&it.name, &it.opens, header.disabled),
+            (None, Some(it)) => (&it.label, &it.opens, it.is_off(header.disabled)),
+            (None, None) => return,
+        };
+        if let Some(entries) = &opens.menu {
+            copy.setTitle(&NSString::from_str(label));
+            copy.setSubmenu(Some(&self.menu(name, entries, off)));
+        }
+    }
+
+    /// The name of what opens the menu of an entry, if that is in this toolbar.
+    fn name_of_entry(&self, entry: &NSMenuItem) -> Option<String> {
+        let name = entry.representedObject()?.downcast::<NSString>().ok()?;
+        let name = name.to_string();
+        let own = name.strip_prefix(&self.inner()?.toolbar.identifier().to_string())?;
+        own.strip_prefix(' ').map(Into::into)
+    }
+
     /// What stands for an item with a view of its own in the `»` menu of a
     /// narrow toolbar. The entry that the system makes for one would send the
     /// action of the view with itself in place of the view.
@@ -587,14 +662,7 @@ impl Delegate {
         if let (Some(entries), Some(item)) =
             (&button.opens.menu, item.downcast_ref::<NSMenuToolbarItem>())
         {
-            let menu = self.menu(&button.id, entries);
-            if off {
-                // The `»` menu of a narrow toolbar opens it all the same.
-                for entry in menu.itemArray() {
-                    entry.setEnabled(false);
-                }
-            }
-            item.setMenu(&menu);
+            item.setMenu(&self.menu(&button.id, entries, off));
         }
     }
 
@@ -632,14 +700,14 @@ impl Delegate {
                 button.setTarget(Some(self));
                 button.setAction(Some(sel!(pressTitle:)));
             }
-            let entry = match (&title.opens.menu, disabled) {
-                (Some(entries), false) => {
+            let entry = match &title.opens.menu {
+                Some(entries) => {
                     let entry = NSMenuItem::new(mtm);
                     entry.setTitle(&label);
-                    entry.setSubmenu(Some(&self.menu(TITLE, entries)));
+                    entry.setSubmenu(Some(&self.menu(TITLE, entries, disabled)));
                     entry
                 }
-                _ => self.entry(TITLE, &label, disabled),
+                None => self.entry(TITLE, &label, disabled),
             };
             item.setMenuFormRepresentation(Some(&entry));
             button.into_super().into_super()
@@ -650,20 +718,31 @@ impl Delegate {
         item.setView(Some(&view));
     }
 
-    fn menu(&self, name: &str, entries: &[Entry]) -> Retained<NSMenu> {
-        let name = NSString::from_str(name);
+    /// The `»` menu of a narrow toolbar opens the menu of what is `off` all the
+    /// same, so its entries are off too.
+    fn menu(&self, name: &str, entries: &[Entry], off: bool) -> Retained<NSMenu> {
+        let toolbar = self.inner().map(|it| it.toolbar.identifier().to_string());
+        let name = NSString::from_str(&format!("{} {name}", toolbar.unwrap_or_default()));
         let assets = self
             .inner()
             .map_or_else(|| Arc::new(Icons) as Arc<_>, |it| it.assets.clone());
         let wire = |item: &NSMenuItem| {
-            // SAFETY: as for the items; `choose:` expects a string.
+            // SAFETY: as for the items; `name_of_entry` expects a string.
             unsafe {
                 item.setRepresentedObject(Some(&name));
                 item.setTarget(Some(self));
                 item.setAction(Some(sel!(choose:)));
             }
         };
-        menu::build(entries, &wire, &*assets, self.mtm())
+        let menu = menu::build(entries, &wire, &*assets, self.mtm());
+        for entry in menu.itemArray() {
+            // SAFETY: as above, for those that do nothing.
+            unsafe { entry.setRepresentedObject(Some(&name)) };
+            if off {
+                entry.setEnabled(false);
+            }
+        }
+        menu
     }
 }
 
@@ -832,6 +911,16 @@ impl Bar {
             },
         });
         *inner.delegate.ivars().inner.borrow_mut() = Rc::downgrade(&inner);
+        // SAFETY: the method takes a notification, and the system forgets an
+        // observer that is gone.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &inner.delegate,
+                sel!(menuOpens:),
+                Some(NSMenuDidBeginTrackingNotification),
+                None,
+            );
+        }
         Some(Self(inner))
     }
 
@@ -1567,7 +1656,7 @@ impl Inner {
         let Some(entries) = self.opens(TITLE).and_then(|it| it.menu) else {
             return self.press(&TITLE.into());
         };
-        let menu = self.delegate.menu(TITLE, &entries);
+        let menu = self.delegate.menu(TITLE, &entries, false);
         let below = match button.isFlipped() {
             true => button.bounds().size.height + 6.,
             false => -6.,
