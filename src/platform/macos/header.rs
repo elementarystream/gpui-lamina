@@ -92,7 +92,7 @@ fn identifiers(header: &Header) -> Vec<String> {
         if title.centered {
             names.push(STRETCH.into());
         }
-        names.push(TITLE.into());
+        names.push(title_identifier(title));
     }
     names.push(STRETCH.into());
     for (index, buttons) in header.groups.iter().enumerate() {
@@ -108,6 +108,15 @@ fn identifiers(header: &Header) -> Vec<String> {
         names.push(SEARCH.into());
     }
     names
+}
+
+/// The title is another item for each kind of thing it does, as buttons are.
+fn title_identifier(title: &HeaderTitle) -> String {
+    match (&title.opens.menu, title.opens.is_none()) {
+        (_, true) => TITLE.into(),
+        (Some(_), _) => format!("{MENU}{TITLE}"),
+        (None, _) => format!("{PRESS}{TITLE}"),
+    }
 }
 
 fn name_of(identifier: &NSString) -> SharedString {
@@ -180,6 +189,20 @@ fn title_text(title: &HeaderTitle, faded: bool) -> Retained<NSAttributedString> 
     text.into_super()
 }
 
+/// Gives the keyboard back to what had it before the search field.
+fn focus_before(before: Option<&WeakFocusHandle>, window: &mut Window, cx: &mut App) {
+    match before.and_then(|it| it.upgrade()) {
+        Some(before) => window.focus(&before, cx),
+        None => window.blur(cx),
+    }
+}
+
+/// Tells an editor that its field no longer has the keyboard.
+fn leave(input: &Entity<InputState>, cx: &mut App) {
+    cx.default_global::<Active>().0.remove(&input.entity_id());
+    input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+}
+
 fn arrow_color(faded: bool) -> Retained<NSColor> {
     match faded {
         true => NSColor::tertiaryLabelColor(),
@@ -189,6 +212,38 @@ fn arrow_color(faded: bool) -> Retained<NSColor> {
 
 struct Links {
     inner: RefCell<Weak<Inner>>,
+}
+
+/// What a menu of the header was built from.
+struct Origin {
+    inner: Weak<Inner>,
+    /// The button that opens it, or the title.
+    name: SharedString,
+    entries: Rc<Vec<Entry>>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for its subclasses, and the class has no
+    // `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Origin]
+    #[name = "GpuiLaminaMenuOrigin"]
+    /// Each entry of a menu has it. So a choice does what the entry said, also
+    /// if the app has changed the menu since, and copies tell what they are of.
+    struct MenuOrigin;
+);
+
+impl MenuOrigin {
+    fn new(origin: Origin, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(origin);
+        // SAFETY: the initializer of NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn of(entry: &NSMenuItem) -> Option<Retained<Self>> {
+        entry.representedObject()?.downcast().ok()
+    }
 }
 
 define_class!(
@@ -253,8 +308,8 @@ define_class!(
 
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
-            if let (Some(inner), Some(name)) = (self.inner(), self.name_of_entry(item)) {
-                inner.choose(&name.into(), item.tag() as usize);
+            if let (Some(inner), Some(origin)) = (self.inner(), MenuOrigin::of(item)) {
+                inner.choose(origin.ivars(), item.tag() as usize);
             }
         }
     }
@@ -340,6 +395,14 @@ define_class!(
             let does: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
             self.tell();
             does
+        }
+
+        /// The system uses this alone for the field of a narrow toolbar.
+        #[unsafe(method(selectText:))]
+        fn select(&self, sender: Option<&AnyObject>) {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![super(self), selectText: sender] };
+            self.tell();
         }
 
         #[unsafe(method(textDidEndEditing:))]
@@ -487,13 +550,16 @@ impl Delegate {
         let items = inner.toolbar.items();
         let mut states = Vec::new();
         for copy in menu.itemArray() {
+            // A menu that its button opens itself, and not a copy.
+            if MenuOrigin::of(&copy).is_some() {
+                continue;
+            }
             if let Some(menu) = copy.submenu() {
-                let name = menu
-                    .itemArray()
-                    .iter()
-                    .find_map(|it| self.name_of_entry(&it));
-                if let Some(name) = name {
-                    self.renew_opening(&copy, &name, &inner.wanted());
+                let origin = menu.itemArray().iter().find_map(|it| MenuOrigin::of(&it));
+                let origin = origin.as_ref().map(|it| it.ivars());
+                let origin = origin.filter(|it| it.inner.ptr_eq(&Rc::downgrade(&inner)));
+                if let Some(origin) = origin {
+                    self.renew_opening(&copy, &origin.name, &inner.wanted());
                 }
                 continue;
             }
@@ -536,14 +602,6 @@ impl Delegate {
             copy.setTitle(&NSString::from_str(label));
             copy.setSubmenu(Some(&self.menu(name, entries, off)));
         }
-    }
-
-    /// The name of what opens the menu of an entry, if that is in this toolbar.
-    fn name_of_entry(&self, entry: &NSMenuItem) -> Option<String> {
-        let name = entry.representedObject()?.downcast::<NSString>().ok()?;
-        let name = name.to_string();
-        let own = name.strip_prefix(&self.inner()?.toolbar.identifier().to_string())?;
-        own.strip_prefix(' ').map(Into::into)
     }
 
     /// What stands for an item with a view of its own in the `»` menu of a
@@ -720,24 +778,34 @@ impl Delegate {
 
     /// The `»` menu of a narrow toolbar opens the menu of what is `off` all the
     /// same, so its entries are off too.
-    fn menu(&self, name: &str, entries: &[Entry], off: bool) -> Retained<NSMenu> {
-        let toolbar = self.inner().map(|it| it.toolbar.identifier().to_string());
-        let name = NSString::from_str(&format!("{} {name}", toolbar.unwrap_or_default()));
-        let assets = self
-            .inner()
-            .map_or_else(|| Arc::new(Icons) as Arc<_>, |it| it.assets.clone());
+    fn menu(&self, name: &str, entries: &Rc<Vec<Entry>>, off: bool) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let inner = self.inner();
+        let origin = Origin {
+            inner: inner.as_ref().map(Rc::downgrade).unwrap_or_default(),
+            name: name.to_owned().into(),
+            entries: entries.clone(),
+        };
+        let origin = MenuOrigin::new(origin, mtm);
+        let assets = inner.map_or_else(|| Arc::new(Icons) as Arc<_>, |it| it.assets.clone());
         let wire = |item: &NSMenuItem| {
-            // SAFETY: as for the items; `name_of_entry` expects a string.
+            // SAFETY: this object has the method, with an entry as its argument.
             unsafe {
-                item.setRepresentedObject(Some(&name));
+                item.setRepresentedObject(Some(&origin));
                 item.setTarget(Some(self));
                 item.setAction(Some(sel!(choose:)));
             }
         };
-        let menu = menu::build(entries, &wire, &*assets, self.mtm());
+        let menu = menu::build(entries, &wire, &*assets, mtm);
+        if entries.is_empty() {
+            // Tells what the menu is of.
+            let entry = NSMenuItem::new(mtm);
+            entry.setHidden(true);
+            menu.addItem(&entry);
+        }
         for entry in menu.itemArray() {
-            // SAFETY: as above, for those that do nothing.
-            unsafe { entry.setRepresentedObject(Some(&name)) };
+            // SAFETY: any object will do.
+            unsafe { entry.setRepresentedObject(Some(&origin)) };
             if off {
                 entry.setEnabled(false);
             }
@@ -751,6 +819,8 @@ impl Delegate {
 struct Target {
     name: SharedString,
     close: Act,
+    /// Whether it stays open when the user presses beside it.
+    stays: bool,
     /// None until its contents were laid out.
     size: Option<Size<Pixels>>,
 }
@@ -943,6 +1013,8 @@ impl Bar {
             move || {
                 if let Some(inner) = inner.upgrade() {
                     inner.undo(again);
+                    // The field does not say that its text is another one.
+                    inner.later(Inner::typed);
                 }
             }
         };
@@ -969,15 +1041,16 @@ impl Bar {
     }
 
     /// The button whose panel is open, and what closes that panel.
-    pub fn point_at(&self, panel: Option<(SharedString, Act)>) {
+    pub fn point_at(&self, panel: Option<(SharedString, Act, bool)>) {
         let mut target = self.0.target.borrow_mut();
-        *target = panel.map(|(name, close)| Target {
+        *target = panel.map(|(name, close, stays)| Target {
             size: target
                 .as_ref()
                 .filter(|it| it.name == name)
                 .and_then(|it| it.size),
             name,
             close,
+            stays,
         });
     }
 
@@ -1063,6 +1136,14 @@ impl Inner {
         match built {
             None => self.start(),
             Some(built) if built.looks_like(&wanted) => {}
+            // A field that is turned off with the keyboard would leave it with
+            // nothing, and what is typed would go astray.
+            Some(built) if wanted.disabled && self.is_searching() => {
+                self.search.opens.take();
+                self.window.makeFirstResponder(Some(&self.view));
+                self.follow_keyboard_later();
+                self.change(&built, &wanted);
+            }
             Some(built) => self.change(&built, &wanted),
         }
         self.settle(&wanted);
@@ -1115,10 +1196,10 @@ impl Inner {
     }
 
     fn centre(&self, wanted: &Header) {
-        let is_centered = wanted.title.as_ref().is_some_and(|it| it.centered);
-        let middle = match is_centered && wanted.tabs.is_none() {
-            true => NSSet::from_retained_slice(&[NSString::from_str(TITLE)]),
-            false => NSSet::new(),
+        let title = wanted.title.as_ref().filter(|it| it.centered);
+        let middle = match title.filter(|_| wanted.tabs.is_none()) {
+            Some(it) => NSSet::from_retained_slice(&[NSString::from_str(&title_identifier(it))]),
+            None => NSSet::new(),
         };
         self.toolbar.setCenteredItemIdentifiers(&middle);
     }
@@ -1165,7 +1246,7 @@ impl Inner {
         let items = self.toolbar.items();
         let item = items
             .iter()
-            .find(|it| it.itemIdentifier().to_string() == TITLE);
+            .find(|it| name_of(&it.itemIdentifier()) == TITLE);
         let view = item.and_then(|it| it.view()?.downcast::<NSButton>().ok());
         if let Some(view) = view {
             view.setAttributedTitle(&title_text(title, faded));
@@ -1185,7 +1266,14 @@ impl Inner {
         let (Some(search), Some(item)) = (&wanted.search, self.search_item()) else {
             return self.lose_search();
         };
-        *self.search.input.borrow_mut() = Some(search.input.clone());
+        let old = self.search.input.replace(Some(search.input.clone()));
+        if let Some(old) = old.filter(|it| *it != search.input)
+            && self.search.is_active.replace(false)
+        {
+            let _ = self.cx.clone().update(|_, cx| leave(&old, cx));
+            // The field still has the keyboard, now for the other one.
+            self.follow_keyboard_later();
+        }
         let field = item.searchField();
         let own = self.search.focus.clone();
         let input = search.input.clone();
@@ -1205,6 +1293,9 @@ impl Inner {
         let opens = self.search.opens.borrow().is_some();
         if is_wanted {
             if opens {
+                return;
+            }
+            if wanted.disabled {
                 return;
             }
             if !is_active {
@@ -1277,6 +1368,12 @@ impl Inner {
             .detach();
     }
 
+    /// Whether the field has the keyboard of the window.
+    fn is_searching(&self) -> bool {
+        let item = self.search_item();
+        item.is_some_and(|it| it.searchField().currentEditor().is_some())
+    }
+
     /// Whether the field has the keyboard for the toolkit, or is to get it.
     fn is_search_wanted(&self) -> bool {
         let input = self.search.input.borrow().clone();
@@ -1317,7 +1414,7 @@ impl Inner {
                 self.focus_before(window, cx);
             }
             if let Some(input) = input.filter(|_| was_active) {
-                input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+                leave(&input, cx);
             }
             window.refresh();
         });
@@ -1326,11 +1423,7 @@ impl Inner {
 
     /// Gives the keyboard in the toolkit back to what had it before the field.
     fn focus_before(&self, window: &mut Window, cx: &mut App) {
-        let before = self.search.before.borrow();
-        match before.as_ref().and_then(|it| it.upgrade()) {
-            Some(before) => window.focus(&before, cx),
-            None => window.blur(cx),
-        }
+        focus_before(self.search.before.borrow().as_ref(), window, cx);
     }
 
     /// The field has another text.
@@ -1342,6 +1435,10 @@ impl Inner {
         let text = item.searchField().stringValue().to_string();
         if *self.search.text.borrow() == text {
             return;
+        }
+        if !self.search.is_active.get() {
+            // The app hears of the keyboard before it hears of the text.
+            self.follow_keyboard();
         }
         *self.search.text.borrow_mut() = text.clone();
         let _ = self.cx.clone().update(|window, cx| {
@@ -1406,11 +1503,16 @@ impl Inner {
 
     /// The field may still be about to get or to lose the keyboard.
     fn follow_keyboard_later(self: &Rc<Self>) {
+        self.later(Self::follow_keyboard);
+    }
+
+    /// Does it on a later turn, when the toolkit is not at work.
+    fn later(self: &Rc<Self>, work: fn(&Self)) {
         let inner = Rc::downgrade(self);
         self.cx
             .spawn(async move |_| {
                 if let Some(inner) = inner.upgrade() {
-                    inner.follow_keyboard();
+                    work(&inner);
                 }
             })
             .detach();
@@ -1707,7 +1809,7 @@ impl Inner {
             return;
         }
         let target = self.target.borrow().clone();
-        if let Some(target) = target {
+        if let Some(target) = target.filter(|it| !it.stays) {
             // An item in the menu of a narrow toolbar has no button that this
             // press could be on.
             let items = self.toolbar.items();
@@ -1715,6 +1817,7 @@ impl Inner {
                 .iter()
                 .any(|it| it.isVisible() && name_of(&it.itemIdentifier()) == target.name);
             *self.left.borrow_mut() = has_button.then_some(target.name);
+            self.forget_left();
             self.run(&target.close);
         }
     }
@@ -1732,6 +1835,27 @@ impl Inner {
         }
         let button = header.buttons().find(|it| it.id == name);
         button.map(|it| it.opens.clone())
+    }
+
+    /// Once the mouse button is up, a press on the button of the panel was
+    /// told, and the next one is another.
+    fn forget_left(&self) {
+        const LOOK: Duration = Duration::from_millis(50);
+        let inner = self.delegate.ivars().inner.borrow().clone();
+        self.cx
+            .spawn(async move |cx| {
+                loop {
+                    let is_down = NSEvent::pressedMouseButtons() & 1 == 1;
+                    cx.background_executor().timer(LOOK).await;
+                    if !is_down {
+                        break;
+                    }
+                }
+                if let Some(inner) = inner.upgrade() {
+                    inner.left.take();
+                }
+            })
+            .detach();
     }
 
     fn press(&self, name: &SharedString) {
@@ -1761,10 +1885,15 @@ impl Inner {
         );
     }
 
-    fn choose(&self, name: &SharedString, index: usize) {
-        let entries = self.opens(name).and_then(|it| it.menu);
-        let action = entries.and_then(|it| nth(&it, index)?.action().cloned());
-        if let Some(action) = action {
+    fn choose(&self, origin: &Origin, index: usize) {
+        let header = self.wanted();
+        let button = header.buttons().find(|it| it.id == origin.name);
+        let is_off = match button {
+            Some(it) => it.is_off(header.disabled),
+            None => header.disabled || header.title.is_none() || origin.name != TITLE,
+        };
+        let entry = nth(&origin.entries, index).filter(|_| !is_off);
+        if let Some(action) = entry.and_then(|it| it.action().cloned()) {
             self.run(&action);
         }
     }
@@ -1775,9 +1904,13 @@ impl Drop for Inner {
         let (window, toolbar) = (self.window.clone(), self.toolbar.clone());
         let monitor = self.monitor.take();
         let shown = self.shown.take();
+        let (view, was_searching) = (self.view.clone(), self.is_searching());
+        let input = self.search.input.take();
+        let input = input.filter(|_| self.search.is_active.get());
+        let (own, before) = (self.search.focus.clone(), self.search.before.take());
         // As for every change: not while the toolkit is at work.
         self.cx
-            .spawn(async move |_| {
+            .spawn(async move |cx| {
                 if let Some(monitor) = monitor {
                     // SAFETY: it is what AppKit gave for this monitor.
                     unsafe { NSEvent::removeMonitor(&monitor) };
@@ -1790,6 +1923,18 @@ impl Drop for Inner {
                 if window.isVisible() && window.toolbar().as_ref() == Some(&toolbar) {
                     window.setToolbar(None);
                 }
+                if was_searching {
+                    window.makeFirstResponder(Some(&view));
+                }
+                // The window can be gone.
+                let _ = cx.update(|window, cx| {
+                    if own.is_focused(window) {
+                        focus_before(before.as_ref(), window, cx);
+                    }
+                    if let Some(input) = input {
+                        leave(&input, cx);
+                    }
+                });
             })
             .detach();
     }

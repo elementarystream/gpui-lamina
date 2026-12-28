@@ -21,7 +21,7 @@ impl Header {
         };
         let title = |it: &Self| {
             let title = it.title.as_ref();
-            title.map(|it| (it.opens.is_none(), it.centered))
+            title.map(|it| (it.opens.is_none(), it.opens.menu.is_some(), it.centered))
         };
         let tabs = |it: &Self| -> Option<Vec<_>> {
             let tabs = it.tabs.as_ref();

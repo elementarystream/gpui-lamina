@@ -483,7 +483,10 @@ impl RenderOnce for Header {
             Some(bar) => {
                 let search = bar.search(self.search.as_ref(), window, cx);
                 let height = bar.show(self);
-                bar.point_at(panel.as_ref().map(|it| (it.0.clone(), it.1.close.clone())));
+                let target = |it: &(SharedString, HeaderPanel)| {
+                    (it.0.clone(), it.1.close.clone(), it.1.stays)
+                };
+                bar.point_at(panel.as_ref().map(target));
                 let layer = panel.map(|it| panel::native(it, priority, bar, &state, window, cx));
                 (frame.h(height).children(search), layer)
             }

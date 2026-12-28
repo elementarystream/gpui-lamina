@@ -26,7 +26,7 @@ impl Bar {
         match self.0 {}
     }
 
-    pub fn point_at(&self, _: Option<(SharedString, Act)>) {
+    pub fn point_at(&self, _: Option<(SharedString, Act, bool)>) {
         match self.0 {}
     }
 
