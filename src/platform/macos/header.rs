@@ -863,6 +863,9 @@ struct Search {
     text: RefCell<String>,
     /// Whether the field had the keyboard when it was last looked at.
     is_active: Cell<bool>,
+    /// Whether the field is on its way to the keyboard, and with which text
+    /// that began.
+    opens: RefCell<Option<String>>,
 }
 
 /// The header of one window.
@@ -908,6 +911,7 @@ impl Bar {
                 before: RefCell::default(),
                 text: RefCell::default(),
                 is_active: Cell::default(),
+                opens: RefCell::default(),
             },
         });
         *inner.delegate.ivars().inner.borrow_mut() = Rc::downgrade(&inner);
@@ -1198,16 +1202,22 @@ impl Inner {
             field.setStringValue(&NSString::from_str(&text));
         }
         let is_active = field.currentEditor().is_some();
+        let opens = self.search.opens.borrow().is_some();
         if is_wanted {
-            match is_active {
-                // SAFETY: the field uses no sender.
-                true => unsafe { field.selectText(None) },
-                false => item.beginSearchInteraction(),
+            if opens {
+                return;
             }
+            if !is_active {
+                *self.search.opens.borrow_mut() = Some(text.to_string());
+                item.beginSearchInteraction();
+                return self.wait_for_field();
+            }
+            // SAFETY: the field uses no sender.
+            unsafe { field.selectText(None) };
             // The window has the keyboard later if it is not active now, and
             // the field then.
             self.follow_keyboard_later();
-        } else if is_active && self.search.is_active.get() && !is_ours {
+        } else if !opens && is_active && self.search.is_active.get() && !is_ours {
             // The app gave the keyboard to something else.
             self.window.makeFirstResponder(Some(&self.view));
         }
@@ -1215,18 +1225,98 @@ impl Inner {
 
     /// The field went. If it had the keyboard, no one tells the app or gives
     /// the keyboard back.
+    /// Follows a field that opens. It gets its editor when it is wide enough,
+    /// and one that got it before that can lose it on the way. So it is asked
+    /// again once it no longer grows.
+    fn wait_for_field(self: &Rc<Self>) {
+        const LOOK: Duration = Duration::from_millis(30);
+        const LOOKS: usize = 40;
+        /// It stands still for so long before it grows at the most.
+        const STILL: usize = 5;
+        let inner = Rc::downgrade(self);
+        self.cx
+            .spawn(async move |cx| {
+                let (mut width, mut still) = (0., 0);
+                for _ in 0..LOOKS {
+                    cx.background_executor().timer(LOOK).await;
+                    let Some(inner) = inner.upgrade() else {
+                        return;
+                    };
+                    let Some(item) = inner.search_item() else {
+                        break;
+                    };
+                    if inner.search.opens.borrow().is_none() {
+                        return;
+                    }
+                    let field = item.searchField();
+                    let now = field.frame().size.width;
+                    still = if now == width { still + 1 } else { 0 };
+                    width = now;
+                    let is_active = field.currentEditor().is_some();
+                    let is_wanted = inner.is_search_wanted();
+                    if is_active && !is_wanted {
+                        // The app gave the keyboard to something else.
+                        inner.window.makeFirstResponder(Some(&inner.view));
+                    } else if is_active {
+                        inner.follow_keyboard();
+                    }
+                    if still >= STILL {
+                        if is_active || !is_wanted {
+                            break;
+                        }
+                        still = 0;
+                        inner.search_again(&field);
+                    }
+                }
+                if let Some(inner) = inner.upgrade()
+                    && inner.search.opens.take().is_some()
+                {
+                    inner.follow_keyboard();
+                }
+            })
+            .detach();
+    }
+
+    /// Whether the field has the keyboard for the toolkit, or is to get it.
+    fn is_search_wanted(&self) -> bool {
+        let input = self.search.input.borrow().clone();
+        let is_focused = self.cx.clone().update(|window, cx| {
+            let input = input.map(|it| it.read(cx).focus_handle(cx));
+            self.search.focus.is_focused(window) || input.is_some_and(|it| it.is_focused(window))
+        });
+        is_focused.unwrap_or_default()
+    }
+
+    /// Gives the keyboard to a field that lost it while it opened. What was
+    /// typed since then stays.
+    fn search_again(&self, field: &NSSearchField) {
+        // SAFETY: the field uses no sender.
+        unsafe { field.selectText(None) };
+        let began = self.search.opens.borrow().clone();
+        let text = field.stringValue();
+        if began.is_some_and(|it| it != text.to_string())
+            && let Some(editor) = field.currentEditor()
+        {
+            editor.setSelectedRange(NSRange::new(text.length(), 0));
+        }
+    }
+
     fn lose_search(&self) {
         let input = self.search.input.take();
         self.search.text.borrow_mut().clear();
-        if !self.search.is_active.replace(false) {
+        let opened = self.search.opens.take().is_some();
+        let was_active = self.search.is_active.replace(false);
+        if !was_active && !opened {
             return;
         }
         let own = &self.search.focus;
         let _ = self.cx.clone().update(|window, cx| {
-            if own.is_focused(window) {
+            let wanted = input.as_ref().map(|it| it.read(cx).focus_handle(cx));
+            let wanted = opened && wanted.is_some_and(|it| it.is_focused(window));
+            if wanted || own.is_focused(window) {
                 self.focus_before(window, cx);
             }
-            if let Some(input) = input {
+            if let Some(input) = input.filter(|_| was_active) {
                 input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
             }
             window.refresh();
@@ -1332,6 +1422,9 @@ impl Inner {
             return;
         };
         let is_active = item.searchField().currentEditor().is_some();
+        if !is_active && self.search.opens.borrow().is_some() {
+            return;
+        }
         let was_active = self.search.is_active.replace(is_active);
         let (own, input) = (&self.search.focus, &search.input);
         let _ = self.cx.clone().update(|window, cx| {
