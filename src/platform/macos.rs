@@ -3,6 +3,7 @@ pub(crate) mod header;
 pub(crate) mod menu;
 pub(crate) mod symbol;
 
+use crate::words::MenuBarWords;
 use gpui_kit::Rgba;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -59,6 +60,16 @@ pub fn show_about(name: &str, version: &str) {
 /// Tells AppKit which menus are the Window menu, where it lists the windows,
 /// and the Help menu, where it puts its search field.
 pub fn adopt_menus(window: &str, help: &str) {
+    let words = MenuBarWords {
+        window: window.to_owned().into(),
+        help: help.to_owned().into(),
+        ..MenuBarWords::default()
+    };
+    adopt_own_menus(&words);
+}
+
+/// The same for the menus with these words.
+pub(crate) fn adopt_own_menus(words: &MenuBarWords) {
     let Some(application) = application() else {
         return;
     };
@@ -70,10 +81,10 @@ pub fn adopt_menus(window: &str, help: &str) {
             continue;
         };
         let title = menu.title().to_string();
-        if title == window {
-            use_system_actions(&menu);
+        if title == *words.window {
+            use_system_actions(&menu, words);
             application.setWindowsMenu(Some(&menu));
-        } else if title == help {
+        } else if title == *words.help {
             application.setHelpMenu(Some(&menu));
         }
     }
@@ -81,11 +92,11 @@ pub fn adopt_menus(window: &str, help: &str) {
 
 /// Gives the items of the Window menu the actions of AppKit, which then draws
 /// them as its own.
-fn use_system_actions(menu: &NSMenu) {
+fn use_system_actions(menu: &NSMenu, words: &MenuBarWords) {
     let actions: [(&str, Sel); 3] = [
-        ("Minimize", sel!(performMiniaturize:)),
-        ("Zoom", sel!(performZoom:)),
-        ("Bring All to Front", sel!(arrangeInFront:)),
+        (&words.minimize, sel!(performMiniaturize:)),
+        (&words.zoom, sel!(performZoom:)),
+        (&words.bring_all_to_front, sel!(arrangeInFront:)),
     ];
     for item in menu.itemArray() {
         let title = item.title().to_string();

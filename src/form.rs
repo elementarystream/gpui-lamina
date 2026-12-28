@@ -7,6 +7,7 @@ use crate::control::{self, Part, bezel, focus_ring};
 use crate::menu::{Entry, MenuButton};
 use crate::text::keep_words;
 use crate::theme::{Palette, palette, size, theme};
+use crate::words::{fill, words};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -682,7 +683,8 @@ impl Stepper {
 
     fn arrow(&self, up: bool, window: &Window, cx: &App) -> Stateful<Div> {
         let p = palette(cx);
-        let name = if up { "Increase" } else { "Decrease" };
+        let words = words(cx);
+        let name = if up { words.increase } else { words.decrease };
         let disabled = self.disabled || !if up { self.ends.1 } else { self.ends.0 };
         let color = match window.is_window_active() {
             true if disabled => p.text_disabled,
@@ -693,7 +695,7 @@ impl Stepper {
         div()
             .id((self.id.clone(), usize::from(up)))
             .role(Role::Button)
-            .aria_label(format!("{name}: {}", self.label))
+            .aria_label(fill(&name, &self.label))
             .w_full()
             .flex_1()
             .flex()

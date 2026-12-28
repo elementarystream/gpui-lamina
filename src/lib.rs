@@ -36,6 +36,7 @@ pub mod text;
 pub mod theme;
 pub mod window_controls;
 pub mod window_frames;
+pub mod words;
 
 // `gpui-kit` takes any later release; this dependency holds the one it is
 // tested with.
@@ -44,8 +45,8 @@ use gpui as _;
 pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
-pub use form::{
 pub use drawn::draw_all;
+pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
 };
 pub use group::{Group, Row};
@@ -66,6 +67,7 @@ pub use text::{Tooltip, section_label};
 pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
 pub use window_controls::WindowControls;
 pub use window_frames::WindowFrames;
+pub use words::{Words, set_words};
 
 /// Prepares the toolkit and the theme. Call it before a window opens.
 pub fn init(cx: &mut gpui_kit::App) {

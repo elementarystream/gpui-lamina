@@ -3,6 +3,7 @@
 
 use crate::control;
 use crate::theme::palette;
+use crate::words::words;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
@@ -20,7 +21,7 @@ type Close = Box<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct WindowControls {
     id: SharedString,
-    labels: [SharedString; 3],
+    labels: Option<[SharedString; 3]>,
     close: Option<Close>,
 }
 
@@ -28,14 +29,14 @@ impl WindowControls {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            labels: ["Close", "Minimise", "Zoom"].map(SharedString::from),
+            labels: None,
             close: None,
         }
     }
 
-    /// What a screen reader says for each button.
+    /// What a screen reader says for each button, in place of [`crate::Words`].
     pub fn labels(mut self, labels: [impl Into<SharedString>; 3]) -> Self {
-        self.labels = labels.map(Into::into);
+        self.labels = Some(labels.map(Into::into));
         self
     }
 
@@ -51,12 +52,16 @@ impl RenderOnce for WindowControls {
         let p = palette(cx);
         let group = self.id.clone();
         let is_active = window.is_window_active();
+        let labels = self.labels.unwrap_or_else(|| {
+            let words = words(cx);
+            [words.close, words.minimize, words.zoom]
+        });
         let button = |index: usize, color: u32| -> Stateful<Div> {
             let mark = control::window_mark(index, black().opacity(0.5));
             div()
                 .id((self.id.clone(), index))
                 .role(Role::Button)
-                .aria_label(self.labels[index].clone())
+                .aria_label(labels[index].clone())
                 .size(px(SIDE))
                 .flex_none()
                 .rounded_full()

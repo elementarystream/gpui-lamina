@@ -3,6 +3,7 @@
 use crate::control::{self, Part, focus_ring, knob_shadow};
 use crate::form::Change;
 use crate::theme::palette;
+use crate::words::{fill, words};
 use crate::{Icon, IconButton, TextField};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -154,8 +155,9 @@ impl PathField {
 }
 
 impl RenderOnce for PathField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let choose = self.choose;
+        let name = fill(&words(cx).choose, &self.label);
         let id = ("choose", self.input.entity_id());
         div()
             .w_full()
@@ -170,7 +172,7 @@ impl RenderOnce for PathField {
                 ),
             )
             .child(
-                IconButton::new(id, Icon::Folder, format!("Choose: {}", self.label))
+                IconButton::new(id, Icon::Folder, name)
                     .disabled(self.disabled)
                     .on_click(move |_, window, cx| choose(window, cx)),
             )
