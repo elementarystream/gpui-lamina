@@ -272,9 +272,6 @@ pub(crate) fn change(version: usize, entries: Rc<Vec<Entry>>, cx: &App) {
         return;
     };
     let same = shared(&old, &entries);
-    for index in (same..old.len()).rev() {
-        menu.removeItemAtIndex(index.cast_signed());
-    }
     let assets = cx.asset_source().clone();
     let mut next = (version * VERSION).cast_signed();
     for (item, entry) in menu.itemArray().iter().zip(&entries[..same]) {
@@ -288,6 +285,11 @@ pub(crate) fn change(version: usize, entries: Rc<Vec<Entry>>, cx: &App) {
         &*assets,
         mtm,
     );
+    // Only now: a menu that gets smaller first keeps that width for the entry
+    // that is lit.
+    for index in (same..old.len()).rev() {
+        menu.removeItemAtIndex(index.cast_signed());
+    }
 }
 
 /// Gives an item that stays the number of its entry, and those in its submenu.

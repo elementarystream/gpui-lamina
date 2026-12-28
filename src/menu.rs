@@ -894,7 +894,7 @@ fn row(
         })
         .when(!columns.checks, |it| it.pl(px(left)))
         .pr(px(MARGIN - PADDING))
-        .rounded(px(RADIUS - PADDING))
+        .rounded(px(7.))
         .flex()
         .items_center()
         .text_color(color)

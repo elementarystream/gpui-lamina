@@ -71,7 +71,7 @@ impl Default for Words {
             clear: "Clear".into(),
             more: "More".into(),
             close: "Close".into(),
-            minimize: "Minimise".into(),
+            minimize: "Minimize".into(),
             zoom: "Zoom".into(),
             menu_bar: MenuBarWords::default(),
         }

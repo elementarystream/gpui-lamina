@@ -535,9 +535,9 @@ pub fn sidebar_ground(window: &Window, cx: &App) -> Hsla {
     }
     match (window.is_window_active(), p.is_dark()) {
         (true, false) => hex(0xe3e1e2).opacity(0.914),
-        (true, true) => hex(0x333030).opacity(0.8),
+        (true, true) => hex(0x313132).opacity(0.8),
         (false, false) => hex(0xecebeb),
-        (false, true) => hex(0x373333),
+        (false, true) => hex(0x343435),
     }
 }
 

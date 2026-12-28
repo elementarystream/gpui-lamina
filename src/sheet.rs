@@ -2,7 +2,7 @@
 //! message, there is [`crate::Alert`].
 
 use crate::baseline::Line;
-use crate::control::{cancels, drop_shadow};
+use crate::control::{self, Float, cancels};
 use crate::motion::{Kind, Stage};
 use crate::popover::cover;
 use crate::scroll;
@@ -144,7 +144,8 @@ impl Sheet {
         self
     }
 
-    /// What Return does, unless a button has the keyboard.
+    /// What Return does, unless a button or another control has the keyboard.
+    /// That one is pressed then.
     pub fn on_submit(mut self, submit: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.submit = Some(Box::new(submit));
         self
@@ -269,6 +270,8 @@ impl RenderOnce for Sheet {
                 }
                 let action = match event.keystroke.key.as_str() {
                     _ if cancels(&event.keystroke) => &dismiss,
+                    // The control is pressed once the key comes up.
+                    "enter" if control::has_keyboard(window, cx) => return,
                     "enter" => &submit,
                     _ => return,
                 };
@@ -285,9 +288,8 @@ impl RenderOnce for Sheet {
             .flex_col()
             .rounded(px(RADIUS))
             .bg(p.bg_popover)
-            .border_1()
-            .border_color(p.edge)
-            .shadow(drop_shadow(p.shadow, 16., 48.))
+            // Always there, so that its contents stay the same children.
+            .child(control::float_shadow(Float::Sheet, RADIUS, &p))
             .relative()
             .top(px(-look.up))
             .opacity(look.opacity)
@@ -316,6 +318,7 @@ impl RenderOnce for Sheet {
                             .children(self.buttons),
                     ),
             )
+            .child(control::float_rim(RADIUS, &p))
             .when(goes, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
         veil(sheet, look.veil, &p)

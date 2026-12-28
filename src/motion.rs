@@ -379,6 +379,48 @@ pub(crate) fn unfolded(since: Duration) -> f32 {
     Bezier([0.3, 0.5, 0.3, 1.]).at(part(since, LENGTH))
 }
 
+/// What a press does to the knob of a switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Lens {
+    /// How far it has grown out of the switch.
+    pub grown: f32,
+    /// How much it lets through.
+    pub clear: f32,
+    /// How much of the ring of glass is there.
+    pub ring: f32,
+}
+
+impl Lens {
+    /// How long it goes on after the switch was let go.
+    pub const GOES: Duration = Duration::from_millis(300);
+    /// How long it takes to come.
+    pub const COMES: Duration = Duration::from_millis(240);
+
+    /// `held` is how long the switch was held down, if it was let go.
+    pub fn at(since: Duration, held: Option<Duration>) -> Self {
+        let millis = |it: Duration| it.as_secs_f32() * 1000.;
+        let way = |at: f32, from: f32, length: f32| ((at - from) / length).clamp(0., 1.);
+        let comes = |at: f32| Self {
+            grown: swing(way(at, 40., 200.)),
+            clear: way(at, 40., 100.),
+            ring: way(at, 140., 90.),
+        };
+        let now = millis(since);
+        let Some(held) = held.map(millis) else {
+            return comes(now);
+        };
+        let gone = now - held;
+        // After a short click it still grows for a moment, but not far.
+        let most = comes(now.min(held + 35.));
+        let part = 0.4 + 0.6 * way(held, 60., 60.);
+        Self {
+            grown: most.grown * (1. - swing(way(gone, 65., 235.))),
+            clear: most.clear * part * (1. - way(gone, 100., 190.)),
+            ring: most.ring * (1. - way(gone, 80., 80.)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +514,30 @@ mod tests {
             assert!((own - system).abs() < 4., "{millis}: {own}, not {system}");
         }
         assert_eq!([left(500.), left(746.)], [116., 0.]);
+    }
+
+    #[test]
+    fn the_knob_of_a_switch_grows_as_that_of_the_system() {
+        // Its width, of 32 points at rest and 50 when it is a lens.
+        let width =
+            |at, held: Option<f32>| 32. + 18. * Lens::at(seconds(at), held.map(seconds)).grown;
+        let system = [
+            (100., None, 36.),
+            (160., None, 43.),
+            (220., None, 49.),
+            (300., None, 50.),
+            (120., Some(60.), 36.),
+            (260., Some(60.), 33.),
+            (1020., Some(900.), 47.),
+            (1080., Some(900.), 42.),
+            (1160., Some(900.), 34.5),
+        ];
+        for (at, held, system) in system {
+            let own = width(at, held);
+            assert!((own - system).abs() < 1.5, "{at}: {own}, not {system}");
+        }
+        let held = seconds(900.);
+        assert_eq!(Lens::at(held + Lens::GOES, Some(held)), Lens::default());
     }
 
     #[test]

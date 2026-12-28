@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
     Global, Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _,
-    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, Window,
-    black, canvas, div, hsla, point, px, transparent_black, white,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
+    WeakFocusHandle, Window, black, canvas, div, hsla, point, px, transparent_black, white,
 };
 
 pub const HEIGHT: f32 = 24.;
@@ -102,11 +102,27 @@ pub fn focus(
     let handle = window.use_keyed_state((id.into(), "focus"), cx, |_, cx| cx.focus_handle());
     let handle = handle.read(cx).clone().tab_index(0);
     let handle = handle.tab_stop(enabled && TabStops::all(cx));
+    if handle.is_focused(window) && !has_keyboard(window, cx) {
+        cx.set_global(Focused(Some(handle.downgrade())));
+    }
     let shown = enabled
         && handle.is_focused(window)
         && window.last_input_was_keyboard()
         && window.is_window_active();
     (handle, shown)
+}
+
+/// The control that got the keyboard last.
+#[derive(Default)]
+struct Focused(Option<WeakFocusHandle>);
+
+impl Global for Focused {}
+
+/// Whether one of the controls here has the keyboard, and not a text field or a
+/// view of the app. It takes Return for itself.
+pub(crate) fn has_keyboard(window: &Window, cx: &App) -> bool {
+    let control = cx.try_global::<Focused>().and_then(|it| it.0.clone());
+    control.is_some_and(|it| window.focused(cx).is_some_and(|focus| it == focus))
 }
 
 /// The capsule round an item or a group of items in a toolbar. In a window that
@@ -158,6 +174,7 @@ pub(crate) enum Float {
     Menu,
     Panel,
     Alert,
+    Sheet,
 }
 
 /// The line round what floats, and the one outside of that.
@@ -166,6 +183,45 @@ pub(crate) fn float_edges(p: &Palette) -> (Hsla, Hsla) {
         true => (hsla(0.667, 0.02, 0.335, 1.), black().opacity(0.82)),
         false => (white(), black().opacity(0.22)),
     }
+}
+
+fn float_shadows(float: Float, p: &Palette) -> Vec<BoxShadow> {
+    let (down, blur, strength) = match float {
+        Float::Menu => (4., 7.8, 0.25),
+        Float::Panel => (7.5, 5.2, 0.18),
+        Float::Alert if p.is_dark() => (13.7, 21., 0.45),
+        Float::Alert => (13.7, 21., 0.25),
+        Float::Sheet if p.is_dark() => (17.5, 18., 0.62),
+        Float::Sheet => (17.5, 18., 0.22),
+    };
+    let mut shadow = drop_shadow(float_edges(p).1, 0., 0.);
+    shadow[0].spread_radius = px(0.5);
+    shadow.extend(drop_shadow(black().opacity(strength), down, blur));
+    shadow
+}
+
+/// The line of light inside the edge of what floats.
+pub(crate) fn float_rim(radius: f32, p: &Palette) -> Div {
+    let line = div().absolute().inset_0().rounded(px(radius));
+    line.border_1().border_color(float_edges(p).0)
+}
+
+/// The shadow of what floats, as a child of it. Nothing of it is under the
+/// parent, where it would show through while that comes or goes.
+pub(crate) fn float_shadow(float: Float, radius: f32, p: &Palette) -> impl IntoElement + use<> {
+    shadow_around(radius, float_shadows(float, p))
+}
+
+/// Shadows outside of the parent only, for one that lets something through.
+pub(crate) fn shadow_around(radius: f32, shadows: Vec<BoxShadow>) -> impl IntoElement + use<> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| paint_around(bounds, radius, &shadows, window),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Puts `body` into the frame of what floats over the window: with a line of
@@ -179,38 +235,24 @@ pub(crate) fn float(
     opacity: f32,
     p: &Palette,
 ) -> Div {
-    let (rim, outer) = float_edges(p);
-    let (down, blur, strength) = match float {
-        Float::Menu => (4., 7.8, 0.25),
-        Float::Panel => (7.5, 5.2, 0.18),
-        Float::Alert if p.is_dark() => (13.7, 21., 0.45),
-        Float::Alert => (13.7, 21., 0.25),
-    };
-    let mut shadow = drop_shadow(outer, 0., 0.);
-    shadow[0].spread_radius = px(0.5);
-    shadow.extend(drop_shadow(black().opacity(strength), down, blur));
     let fill = match float {
         Float::Alert => p.bg_alert,
-        _ => p.bg_panel,
+        Float::Sheet => p.bg_popover,
+        Float::Menu | Float::Panel => p.bg_panel,
     };
-    let line = div().absolute().inset_0().rounded(px(radius));
     let frame = div()
         .relative()
         .rounded(px(radius))
         .bg(fill)
         .child(body)
-        .child(line.border_1().border_color(rim));
+        .child(float_rim(radius, p));
     if opacity >= 1. {
-        return frame.shadow(shadow);
+        return frame.shadow(float_shadows(float, p));
     }
-    let around = canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| paint_around(bounds, radius, &shadow, window),
-    );
     div()
         .relative()
         .opacity(opacity)
-        .child(around.absolute().top_0().left_0().size_full())
+        .child(float_shadow(float, radius, p))
         .child(frame)
 }
 
@@ -221,9 +263,17 @@ fn paint_around(bounds: Bounds<Pixels>, radius: f32, shadows: &[BoxShadow], wind
     let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let radius = radius.min(width / 2.).min(height / 2.);
     let corners = Corners::all(px(radius));
+    let scale = window.scale_factor();
     for area in around(width, height, radius, REACH) {
+        // The parts meet at whole pixels, else a line shows between them.
+        let whole = |it: Pixels| px((f32::from(it) * scale).round() / scale);
+        let area = area + bounds.origin;
+        let (from, to) = (area.origin, area.bottom_right());
         let mask = ContentMask {
-            bounds: area + bounds.origin,
+            bounds: Bounds::from_corners(
+                point(whole(from.x), whole(from.y)),
+                point(whole(to.x), whole(to.y)),
+            ),
         };
         window.with_content_mask(Some(mask), |window| {
             window.paint_drop_shadows(bounds, corners, shadows);

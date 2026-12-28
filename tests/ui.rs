@@ -8,7 +8,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, TestAppContext,
-    Window, WindowHandle, div, px, size,
+    Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
@@ -75,6 +75,7 @@ impl Render for Page {
             let choose = choose.clone();
             move |value, window: &mut Window, cx: &mut App| choose(value, window, cx)
         };
+        let submit = cx.processor(|this: &mut Self, (), _, cx| this.say("submit", cx));
         let say = |text: &'static str| cx.listener(move |this, _, _, cx| this.say(text, cx));
         let leave = cx.processor(|this: &mut Self, (), _, cx| {
             this.floats = None;
@@ -95,7 +96,14 @@ impl Render for Page {
                     this.say(format!("check {on}"), cx)
                 }),
             ))
-            .child(Switch::new("switch", "Switch", true, |_, _, _| {}))
+            .child(Switch::new(
+                "switch",
+                "Switch",
+                true,
+                cx.processor(|this: &mut Self, on: bool, _, cx| {
+                    this.say(format!("switch {on}"), cx)
+                }),
+            ))
             .child(Slider::new("slider", "Level", 0.5, |_, _, _| {}))
             .child(
                 RadioGroup::new("radio", "How many", self.chosen, choices(), choose()).columns(2),
@@ -128,6 +136,7 @@ impl Render for Page {
             .children(self.floats.map(|it| {
                 match it {
                     Floats::Sheet => Sheet::plain(&self.focus, "Copy")
+                        .on_submit(move |window, cx| submit((), window, cx))
                         .button(
                             Button::new("cancel", "Cancel").on_click(move |_, window, cx| {
                                 let leave = leave.clone();
@@ -313,4 +322,49 @@ fn tab_stops_where_the_app_wants_it(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn return_in_a_sheet_does_one_thing(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |it, cx| {
+            it.floats = Some(Floats::Sheet);
+            window.focus(&it.focus, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(page.read(cx).log.join(" "), "submit");
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("cancel").focused(), Some(true));
+        page.update(cx, |it, _| it.log.clear());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, _, cx| {
+        assert_eq!(page.read(cx).log.join(" "), "left");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_switch_goes_where_the_pointer_sends_it(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("switch").bounds();
+        let at = |x: f32| bounds.origin + point(px(x), bounds.size.height / 2.);
+        let away = point(px(0.), px(200.));
+        // It is on: to the other end, and let go somewhere else.
+        window.drag(at(36.), at(5.) + away, cx);
+        assert_eq!(page.read(cx).log.join(" "), "switch false");
+        // Not far enough, and let go beside it.
+        window.drag(at(36.), at(30.) + away, cx);
+        assert_eq!(page.read(cx).log.len(), 1);
+        window.click("switch", cx);
+        assert_eq!(page.read(cx).log.len(), 2);
+    })
+    .unwrap();
 }
