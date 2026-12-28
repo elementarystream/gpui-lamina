@@ -1,7 +1,7 @@
 //! Capsules of buttons, as in a toolbar of macOS 26: those of a drawn header,
 //! and those that an app puts over its contents.
 
-use crate::control::{self, focus_ring, glass, glass_ink};
+use crate::control::{self, Part, focus_ring, glass, glass_ink};
 use crate::icons::{self, Spot};
 use crate::menu::{self, Entry, Menu, Place};
 use crate::progress::Ring;
@@ -87,6 +87,10 @@ pub(crate) struct Face {
     pub dot: Option<Hsla>,
     pub color: Option<Hsla>,
     pub disabled: bool,
+    /// Whether it is on, for one that turns something on and off.
+    pub pressed: Option<bool>,
+    /// Whether it is in a header, where a label alone has less room.
+    pub in_header: bool,
 }
 
 impl Face {
@@ -100,24 +104,44 @@ impl Face {
     ) -> Stateful<Div> {
         let name = SharedString::from(format!("{id}-ground"));
         let is_disc = !self.worded && !self.has_menu && !self.is_lone;
+        let on = control::chosen(Part::Toggle, self.disabled, p, window);
+        let is_on = self.pressed == Some(true);
+        // Beside others in a capsule, an icon has a disc of its own. One that
+        // is on and alone fills its capsule.
+        let inset = match (is_disc, self.pressed) {
+            (true, _) => 3.,
+            (false, Some(_)) => -1.,
+            (false, None) => 0.,
+        };
         let ground = div()
             .id("ground")
             .absolute()
-            // Beside others in a capsule, an icon has a disc of its own.
-            .inset(px(if is_disc { 3. } else { 0. }))
-            .rounded(px(BUTTON / 2.))
+            .inset(px(inset))
+            .rounded(px(BUTTON / 2. - inset))
             .when(is_open, |it| it.bg(held(p)))
-            .when(!is_open && !self.disabled, |it| {
+            .when(is_on, |it| it.bg(on.fill))
+            // While it is held down, it looks as after the click.
+            .when(self.pressed.is_some() && !self.disabled, |it| {
+                let fill = if is_on { held(p) } else { on.pressed };
+                let it = it.when(!is_on, |it| {
+                    it.group_hover(name.clone(), |style| style.bg(p.hover))
+                });
+                it.group_active(name.clone(), move |style| style.bg(fill))
+            })
+            .when(!is_open && !self.disabled && self.pressed.is_none(), |it| {
                 let it = it.group_hover(name.clone(), |style| style.bg(p.hover));
                 // A native menu takes the release of the button.
                 it.when(!(self.has_menu && menu::is_native()), |it| {
                     it.group_active(name.clone(), |style| style.bg(held(p)))
                 })
             });
+        let plain = glass_ink(self.disabled, p, window);
         let color = match self.color {
             Some(color) if !self.disabled && window.is_window_active() => color,
-            _ => glass_ink(self.disabled, p, window),
+            _ if is_on && window.is_window_active() => on.ink,
+            _ => plain,
         };
+        let held_color = if is_on { plain } else { on.ink };
         let has_icon = self.icon.is_some() || self.ring.is_some();
         let (icon, lack) = match (self.ring, self.icon) {
             (Some(ring), _) => {
@@ -125,9 +149,15 @@ impl Face {
                 (Some(ring), RING_GAP)
             }
             (None, Some(icon)) => {
+                let turns = self.pressed.is_some() && !self.disabled;
+                let held_icon =
+                    turns.then(|| icons::mark(icon.clone(), Spot::Bar, held_color, window));
                 let icon = icons::mark(icon, Spot::Bar, color, window);
                 let lack = icon.lack();
-                (Some(icon.element), lack)
+                match held_icon {
+                    Some(held) => (Some(two_faced(icon.element, held.element, &name)), lack),
+                    None => (Some(icon.element), lack),
+                }
             }
             (None, None) => (None, 0.),
         };
@@ -138,7 +168,7 @@ impl Face {
         };
         div()
             .id(id)
-            .group(name)
+            .group(name.clone())
             .relative()
             .flex_none()
             .h(px(BUTTON))
@@ -150,6 +180,7 @@ impl Face {
             .text_size(px(size::BASE))
             .whitespace_nowrap()
             .map(|it| match (self.worded, self.has_menu) {
+                _ if self.in_header && !has_icon && !self.has_menu => it.px(px(7.25)),
                 (false, false) => it.min_w(px(BUTTON)),
                 (true, menu) => it.pl(px(if has_icon { 7.5 } else { 11. })).pr(px(if menu {
                     8.
@@ -185,6 +216,25 @@ impl Face {
             .children(badge)
             .tooltip(tip(self.tip.unwrap_or(self.label)))
     }
+}
+
+/// An icon that has another colour while the button is held down.
+fn two_faced(icon: AnyElement, held: AnyElement, group: &SharedString) -> AnyElement {
+    let shown = div()
+        .id("up")
+        .group_active(group.clone(), |style| style.invisible());
+    let other = div()
+        .id("down")
+        .absolute()
+        .top_0()
+        .left_0()
+        .invisible()
+        .group_active(group.clone(), |style| style.visible());
+    div()
+        .relative()
+        .child(shown.child(icon))
+        .child(other.child(held))
+        .into_any_element()
 }
 
 /// A round sign at the corner of a button.

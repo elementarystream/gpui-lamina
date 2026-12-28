@@ -359,6 +359,12 @@ pub(crate) fn room_left(since: Duration) -> Option<f32> {
     (since < seconds(LENGTH)).then_some(left)
 }
 
+/// How far a search field of a header has opened or closed.
+pub(crate) fn unfolded(since: Duration) -> f32 {
+    const LENGTH: f32 = 200.;
+    Bezier([0.3, 0.5, 0.3, 1.]).at(part(since, LENGTH))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,5 +467,14 @@ mod tests {
             assert_eq!(spring.at(0.), 0.);
             assert!((spring.at(1.) - 1.).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn a_search_field_opens_as_that_of_the_system() {
+        let system = [
+            38., 76., 111., 139., 160., 175., 186., 194., 199., 202., 203.,
+        ];
+        let system = system.map(|it: f32| it / 203.);
+        follows(&system, 1.25, 0.02, unfolded);
     }
 }

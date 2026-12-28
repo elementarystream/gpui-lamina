@@ -2,8 +2,10 @@
 //! weight that AppKit gives them.
 
 use crate::icons::{Glyph, Spot, Symbol};
+use block2::RcBlock;
 use gpui_kit::{AssetSource, Hsla, RenderImage, point, px, size};
 use objc2::rc::Retained;
+use objc2::runtime::Bool;
 use objc2::{AllocAnyThread as _, MainThreadMarker};
 use objc2_app_kit::{
     NSBitmapImageRep, NSButton, NSDeviceRGBColorSpace, NSFontWeightMedium, NSFontWeightRegular,
@@ -16,6 +18,7 @@ use std::sync::Arc;
 
 const POINTS: f64 = 13.;
 const SMALL_POINTS: f64 = 11.;
+const TAB_POINTS: f64 = 20.;
 
 type Key = (String, Spot, [u8; 4], u32);
 
@@ -44,18 +47,19 @@ fn symbol(name: &str, spot: Spot) -> Option<Retained<NSImage>> {
     let weight = unsafe {
         match spot {
             Spot::Bar | Spot::Menu => NSFontWeightMedium,
-            Spot::Button | Spot::List | Spot::Field | Spot::SmallField => NSFontWeightRegular,
+            _ => NSFontWeightRegular,
         }
     };
     let look = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
         match spot {
             Spot::SmallField => SMALL_POINTS,
+            Spot::Tab => TAB_POINTS,
             _ => POINTS,
         },
         weight,
         match spot {
             Spot::Menu => NSImageSymbolScale::Small,
-            Spot::Button | Spot::Field | Spot::SmallField => NSImageSymbolScale::Medium,
+            Spot::Button | Spot::Tab | Spot::Field | Spot::SmallField => NSImageSymbolScale::Medium,
             Spot::List | Spot::Bar => NSImageSymbolScale::Large,
         },
     );
@@ -151,22 +155,49 @@ pub(super) fn image(
     side: f64,
     assets: &dyn AssetSource,
 ) -> Option<Retained<NSImage>> {
-    let label = NSString::from_str(label);
-    if let Some(name) = &glyph.symbol {
-        let name = NSString::from_str(name);
-        let found =
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&label));
-        if found.is_some() {
-            return found;
-        }
+    if let Some(symbol) = named(glyph, label) {
+        return Some(symbol);
     }
     let file = assets.load(&glyph.path).ok()??;
     // A template needs a colour of its own; which one does not matter.
     let file = String::from_utf8_lossy(&file).replace("currentColor", "black");
     let image = picture(&file, side)?;
     image.setTemplate(true);
-    image.setAccessibilityDescription(Some(&label));
+    image.setAccessibilityDescription(Some(&NSString::from_str(label)));
     Some(image)
+}
+
+/// The symbol of the system that a glyph names, if this system has it.
+fn named(glyph: &Glyph, label: &str) -> Option<Retained<NSImage>> {
+    let name = NSString::from_str(glyph.symbol.as_ref()?);
+    let label = NSString::from_str(label);
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&label))
+}
+
+/// The icon of a tab. The system draws a picture that is no symbol 32 points
+/// large, so that one has a rim that makes up for it.
+pub(super) fn of_tab(
+    glyph: &Glyph,
+    label: &str,
+    assets: &dyn AssetSource,
+) -> Option<Retained<NSImage>> {
+    const SIDE: f64 = 24.;
+    const DRAWN: f64 = 32.;
+    if let Some(symbol) = named(glyph, label) {
+        return Some(symbol);
+    }
+    let image = image(glyph, label, SIDE, assets)?;
+    let rim = (DRAWN - SIDE) / 2.;
+    let inside = NSRect::new(NSPoint::new(rim, rim), NSSize::new(SIDE, SIDE));
+    let draw = RcBlock::new(move |_: NSRect| {
+        image.drawInRect(inside);
+        Bool::YES
+    });
+    let whole = NSSize::new(DRAWN, DRAWN);
+    let padded = NSImage::imageWithSize_flipped_drawingHandler(whole, false, &draw);
+    padded.setTemplate(true);
+    padded.setAccessibilityDescription(Some(&NSString::from_str(label)));
+    Some(padded)
 }
 
 /// The picture of an SVG file in its own colours.

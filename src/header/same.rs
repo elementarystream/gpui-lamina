@@ -1,7 +1,7 @@
 //! What changed from one header to the next. Only a header of the system
 //! needs to know: a drawn one is drawn again.
 
-use super::{Header, HeaderButton, HeaderTitle, Opens};
+use super::{Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, Tabs};
 use crate::menu::{Entry, Kind};
 
 impl Header {
@@ -19,13 +19,23 @@ impl Header {
                             a.id == b.id
                                 && a.opens.menu.is_some() == b.opens.menu.is_some()
                                 && a.room.is_some() == b.room.is_some()
+                                && a.pressed.is_some() == b.pressed.is_some()
                         })
                 })
         };
+        let title = |it: &Self| {
+            let title = it.title.as_ref();
+            title.map(|it| (it.opens.is_none(), it.centered))
+        };
+        let tabs = |it: &Self| -> Option<Vec<_>> {
+            let tabs = it.tabs.as_ref();
+            tabs.map(|it| it.all.iter().map(|it| it.id.clone()).collect())
+        };
         same(&self.leading, &other.leading)
             && same(&self.groups, &other.groups)
-            && self.title.as_ref().map(|it| it.opens.is_none())
-                == other.title.as_ref().map(|it| it.opens.is_none())
+            && title(self) == title(other)
+            && self.search.is_some() == other.search.is_some()
+            && tabs(self) == tabs(other)
     }
 
     /// Whether both look the same. What they do is not compared.
@@ -40,6 +50,32 @@ impl Header {
                 (Some(a), Some(b)) => a.looks_like(b),
                 (a, b) => a.is_none() && b.is_none(),
             }
+            && match (&self.search, &other.search) {
+                (Some(a), Some(b)) => a.looks_like(b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+            && match (&self.tabs, &other.tabs) {
+                (Some(a), Some(b)) => a.looks_like(b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+}
+
+impl HeaderSearch {
+    /// What its editor has is not compared.
+    fn looks_like(&self, other: &Self) -> bool {
+        self.label == other.label && self.placeholder == other.placeholder
+    }
+}
+
+impl Tabs {
+    fn looks_like(&self, other: &Self) -> bool {
+        self.chosen == other.chosen
+            && self
+                .all
+                .iter()
+                .zip(&other.all)
+                .all(|(a, b)| a.icon == b.icon && a.label == b.label)
     }
 }
 
@@ -52,6 +88,7 @@ impl HeaderButton {
             && self.worded == other.worded
             && self.room == other.room
             && self.disabled == other.disabled
+            && self.pressed == other.pressed
             && self.badge == other.badge
             && self.marked == other.marked
             && self.ring == other.ring

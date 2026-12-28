@@ -22,6 +22,7 @@ icon_assets!(
         Cable,
         Camera,
         Car,
+        ChevronsRight,
         CircleDashed,
         CirclePause,
         CirclePlay,
@@ -230,6 +231,8 @@ pub(crate) enum Spot {
     /// A row of a list.
     List,
     Bar,
+    /// Over the name of a tab in a header.
+    Tab,
     /// In a search field, and in a small one.
     Field,
     SmallField,
@@ -243,6 +246,7 @@ impl Spot {
             Self::Button => 14.,
             Self::List => 18.,
             Self::Bar => 19.,
+            Self::Tab => 24.,
             Self::Field => 14.5,
             Self::SmallField => 12.,
         }

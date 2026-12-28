@@ -13,11 +13,11 @@ use gpui_lamina::form::Choice;
 use gpui_lamina::theme::size;
 use gpui_lamina::{
     Alert, Badge, Button, Capsule, CapsuleButton, Checkbox, Entry, Floating, Glyph, Group, Header,
-    HeaderButton, HeaderPanel, HeaderTitle, Icon, IconButton, LinkButton, ListRow, MenuButton,
-    Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio, RadioGroup, Row,
-    SearchField, Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea, TextField, Tone,
-    Tooltip, WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, sheet,
-    spinner, theme,
+    HeaderButton, HeaderPanel, HeaderSearch, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton,
+    ListRow, MenuButton, Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio,
+    RadioGroup, Row, SearchField, Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea,
+    TextField, Tone, Tooltip, WindowControls, icon, icons::Icons, menu, menu_bar, palette,
+    section_label, sheet, spinner, theme,
 };
 use std::rc::Rc;
 
@@ -52,6 +52,8 @@ struct Gallery {
     copy: Entity<InputState>,
     name: Entity<InputState>,
     search: Entity<InputState>,
+    find: Entity<InputState>,
+    is_shown: bool,
     fixed: Entity<InputState>,
     path: Entity<InputState>,
     notes: Entity<TextareaState>,
@@ -82,6 +84,8 @@ impl Gallery {
             copy: cx.new(|cx| InputState::new(window, cx).default_value("Example copy")),
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
+            find: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
+            is_shown: true,
             fixed: cx.new(|cx| InputState::new(window, cx).default_value("Fixed")),
             notes: cx
                 .new(|cx| TextareaState::new(window, cx).default_value("First line\nSecond line")),
@@ -160,6 +164,15 @@ impl Gallery {
                 .worded()
                 .on_click(act(cx, |this, cx| this.open(Under::Notes, cx)))
                 .panel(self.panel(Under::Notes, cx))])
+            .group([HeaderButton::text("connect", "Connect")
+                .on_click(act(cx, |this, cx| this.say("Connect", cx)))])
+            .group([HeaderButton::new("details", Icon::PanelRight, "Details")
+                .pressed(self.is_shown)
+                .on_click(act(cx, |this, cx| {
+                    this.is_shown = !this.is_shown;
+                    cx.notify();
+                }))])
+            .search(HeaderSearch::new(&self.find, "Search"))
             .disabled(self.sheet.is_some())
     }
 
@@ -292,6 +305,10 @@ impl Gallery {
                 .child(Button::new("form", "Settings…").on_click(
                     cx.listener(|this, _, window, cx| this.show(Open::Settings, window, cx)),
                 ))
+                .child(
+                    Button::new("preferences", "Preferences…")
+                        .on_click(|_, _, cx| Preferences::open(cx)),
+                )
                 .child(Button::new("off", "Disabled").disabled(true))
                 .into_any_element(),
             row("Large")
@@ -760,6 +777,51 @@ impl Render for Gallery {
                 Open::Question => self.question(cx).into_any_element(),
                 Open::Settings => self.settings(cx).into_any_element(),
             }))
+    }
+}
+
+/// A window with tabs in its header.
+struct Preferences {
+    page: SharedString,
+}
+
+impl Preferences {
+    fn open(cx: &mut App) {
+        let bounds = Bounds::centered(None, area(px(520.), px(260.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(Header::title_bar_with_tabs("Preferences")),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |_, cx| {
+            cx.new(|_| Self {
+                page: "general".into(),
+            })
+        })
+        .detach();
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let choose = cx.processor(|this: &mut Self, page, _, cx| {
+            this.page = page;
+            cx.notify();
+        });
+        let tabs = [
+            HeaderTab::new("general", Icon::Settings, "General"),
+            HeaderTab::new("folders", Icon::Folder, "Folders"),
+            HeaderTab::new("snapshots", Icon::Layers, "Snapshots"),
+        ];
+        div()
+            .size_full()
+            .bg(p.bg)
+            .text_color(p.text)
+            .text_size(px(size::BASE))
+            .font(theme(cx).ui_font())
+            .child(Header::new("preferences").tabs(self.page.clone(), tabs, choose))
+            .child(div().p(px(28.)).child(format!("Page: {}", self.page)))
     }
 }
 

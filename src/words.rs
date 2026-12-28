@@ -27,6 +27,8 @@ pub struct Words {
     pub choose: SharedString,
     /// The button that clears a [`crate::SearchField`].
     pub clear: SharedString,
+    /// The button of a drawn header for the buttons that have no room.
+    pub more: SharedString,
     /// The three of [`crate::WindowControls`], for a screen reader.
     pub close: SharedString,
     pub minimize: SharedString,
@@ -67,6 +69,7 @@ impl Default for Words {
             decrease: "Decrease: {}".into(),
             choose: "Choose: {}".into(),
             clear: "Clear".into(),
+            more: "More".into(),
             close: "Close".into(),
             minimize: "Minimise".into(),
             zoom: "Zoom".into(),

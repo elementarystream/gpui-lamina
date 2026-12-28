@@ -80,6 +80,16 @@ pub fn focus(
 /// The capsule round an item or a group of items in a toolbar. In a window that
 /// is not active it lies flat, as that of the system.
 pub fn glass<E: Styled>(element: E, p: &Palette, window: &Window) -> E {
+    glass_plate(element, GLASS / 2., p, window)
+        .h(px(GLASS))
+        .p(px(1.))
+        .flex_none()
+        .flex()
+        .items_center()
+}
+
+/// The ground of glass alone, with corners of that `radius`.
+pub(crate) fn glass_plate<E: Styled>(element: E, radius: f32, p: &Palette, window: &Window) -> E {
     let (fill, rim, shadow) = match window.is_window_active() {
         true => (p.glass, p.glass_rim, glass_shadow(p)),
         false => (p.overlay(0.051, 0.094), transparent_black(), Vec::new()),
@@ -93,15 +103,7 @@ pub fn glass<E: Styled>(element: E, p: &Palette, window: &Window) -> E {
         spread_radius: px(1.),
         inset: true,
     });
-    element
-        .h(px(GLASS))
-        .p(px(1.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(px(GLASS / 2.))
-        .bg(fill)
-        .shadow(shadow)
+    element.rounded(px(radius)).bg(fill).shadow(shadow)
 }
 
 /// The shadow of a capsule in a window that is active.

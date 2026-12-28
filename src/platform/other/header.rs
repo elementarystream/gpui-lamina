@@ -1,7 +1,7 @@
 //! No system but macOS draws the header of a window.
 
-use crate::header::{Act, Header, PanelSpot};
-use gpui_kit::{App, Pixels, SharedString, Size, Window};
+use crate::header::{Act, Header, HeaderSearch, PanelSpot};
+use gpui_kit::{App, Div, Pixels, SharedString, Size, Window};
 use std::time::Instant;
 
 pub(crate) fn available() -> bool {
@@ -16,6 +16,10 @@ pub(crate) struct Bar(Never);
 impl Bar {
     pub fn new(_: &Window, _: &App) -> Option<Self> {
         None
+    }
+
+    pub fn search(&self, _: Option<&HeaderSearch>, _: &Window, _: &App) -> Option<Div> {
+        match self.0 {}
     }
 
     pub fn show(&self, _: Header) -> Pixels {

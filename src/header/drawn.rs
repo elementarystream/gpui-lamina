@@ -1,17 +1,22 @@
 //! The header that GPUI draws, with the measures of the system's on macOS 26.
 
-use super::{HEIGHT, Header, HeaderButton, HeaderTitle, Opens, TITLE};
+use super::{
+    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, TABS_HEIGHT, TITLE, Tabs,
+};
 use crate::capsule::{self, BUTTON, Face};
 use crate::control::{self, focus_ring, glass, glass_shadow};
+use crate::icons::{self, Icon, Spot};
 use crate::menu::{Menu, Place};
-use crate::motion::room_left;
+use crate::motion::{room_left, unfolded};
+use crate::search::SearchField;
 use crate::theme::{palette, size};
-use crate::{Palette, StatusDot, menu};
+use crate::words::words;
+use crate::{Entry, Glyph, Palette, StatusDot, menu};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, ContentMask, Corners, Div, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, canvas, deferred, div, point, px,
+    App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div, point, px,
     size as area,
 };
 use std::cell::{Cell, RefCell};
@@ -26,6 +31,13 @@ const EDGE: f32 = 8.;
 const BELOW: f32 = 48.;
 const TITLE_RADIUS: f32 = 8.;
 const TITLE_PADDING: f32 = 8.;
+/// Between the parts of the header.
+const APART: f32 = 16.;
+/// How wide the search field is at least and at most. With less room a button
+/// stands for it.
+const SEARCH: (f32, f32) = (160., 325.);
+/// Between the search field and the button for what it covers.
+const MORE_GAP: f32 = 8.;
 
 /// Where the buttons are, and which of them lost its panel to the press that
 /// goes on: its click does not open the panel again.
@@ -33,9 +45,33 @@ const TITLE_PADDING: f32 = 8.;
 pub(super) struct Spots {
     places: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     left: Rc<RefCell<Option<SharedString>>>,
+    /// How wide some parts were when they were last there.
+    widths: Rc<RefCell<HashMap<&'static str, f32>>>,
 }
 
 impl Spots {
+    fn width(&self, part: &'static str) -> Option<f32> {
+        self.widths.borrow().get(part).copied()
+    }
+
+    /// Notes how wide the element around it is, for the next frame.
+    fn measure(&self, part: &'static str) -> impl IntoElement + use<> {
+        let widths = self.widths.clone();
+        canvas(
+            move |bounds, window, _| {
+                let width = f32::from(bounds.size.width);
+                if widths.borrow_mut().insert(part, width) != Some(width) {
+                    window.request_animation_frame();
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     pub fn of(&self, id: &SharedString) -> Option<Bounds<Pixels>> {
         self.places.borrow().get(id).copied()
     }
@@ -107,59 +143,455 @@ impl Capsules {
     }
 }
 
-pub(super) fn bar(header: Header, spots: &Spots, window: &mut Window, cx: &mut App) -> Div {
+pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &mut App) -> Div {
     let p = palette(cx);
     let marks = Capsules::default();
     let mac = cfg!(target_os = "macos");
     let disabled = header.disabled;
     let has_leading = !header.leading.is_empty();
     let lights = mac && !window.is_fullscreen();
+    let start = if lights { LIGHTS } else { EDGE };
+    let is_centered = header.title.as_ref().is_some_and(|it| it.centered);
+    let search = header
+        .search
+        .take()
+        .map(|it| slot(it, &header, start, spots, window, cx));
+    if let Some(slot) = &search {
+        header.title = header.title.filter(|_| slot.has_title);
+    }
     let mut row = div()
+        .relative()
         .h(px(HEIGHT))
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(16.))
-        .pl(px(if lights { LIGHTS } else { EDGE }))
-        .pr(px(EDGE))
+        .gap(px(APART))
         .whitespace_nowrap()
         .text_size(px(size::BASE))
-        .text_color(p.text);
+        .text_color(p.text)
+        .child(spots.measure("bar"));
     if mac {
         row = move_window(row);
     }
+    let part = || {
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(APART))
+    };
+    let mut leading = part();
     for (number, group) in header.leading.into_iter().enumerate() {
         let side = Side::Leading(number);
-        row = row.child(capsules(
-            group,
-            side,
-            disabled,
-            (spots, &marks),
-            &p,
-            window,
-            cx,
-        ));
+        let marks = (spots, &marks);
+        leading = leading.child(capsules(group, side, disabled, marks, &p, window, cx));
     }
-    row = row
-        .children(header.title.map(|it| {
-            title(it, disabled, spots, &p, window, cx)
-                // Its text is in line, and not what lights under the pointer.
-                .when(lights || has_leading, |it| it.ml(px(-TITLE_PADDING)))
-        }))
-        .child(div().flex_1());
-    for (number, group) in header.groups.into_iter().enumerate() {
-        let side = Side::Trailing(number);
-        row = row.child(capsules(
-            group,
-            side,
-            disabled,
-            (spots, &marks),
-            &p,
-            window,
-            cx,
-        ));
+    let title = header.title.map(|it| {
+        title(it, disabled, spots, &p, window, cx)
+            // Its text is in line, and not what lights under the pointer.
+            .when(!is_centered, |it| {
+                let own = if lights || has_leading {
+                    TITLE_PADDING
+                } else {
+                    0.
+                };
+                // There is a gap before it also without buttons.
+                it.ml(px(-own - if has_leading { 0. } else { APART }))
+            })
+    });
+    let has_groups = !header.groups.is_empty();
+    let mut end = part();
+    match &search {
+        Some(slot) if !slot.has_groups => {
+            end = end.child(more(
+                header.groups,
+                disabled,
+                (spots, &marks),
+                &p,
+                window,
+                cx,
+            ));
+        }
+        _ => {
+            let mut groups = part();
+            for (number, group) in header.groups.into_iter().enumerate() {
+                let side = Side::Trailing(number);
+                let marks = (spots, &marks);
+                groups = groups.child(capsules(group, side, disabled, marks, &p, window, cx));
+            }
+            if has_groups {
+                end = end.child(groups.child(spots.measure("groups")));
+            }
+        }
     }
+    let has_search = search.is_some();
+    if let Some(slot) = search {
+        end = end
+            .gap(px(if slot.has_groups { APART } else { MORE_GAP }))
+            .child(slot.show(disabled, (spots, &marks), &p, window, cx));
+    }
+    // Both sides of a title in the middle take the same room, as far as they
+    // can.
+    let side = |it: Div| match is_centered {
+        true => div().flex().flex_1().flex_basis(px(0.)).child(it),
+        false => it,
+    };
+    let row = row
+        .child(side(
+            div()
+                .flex()
+                .flex_none()
+                .pl(px(start))
+                .when(has_leading, |it| {
+                    it.child(leading.child(spots.measure("leading")))
+                }),
+        ))
+        .children(title)
+        .child(
+            side(
+                div()
+                    .flex()
+                    .flex_none()
+                    .pr(px(EDGE))
+                    .when(has_groups || has_search, |it| it.child(end)),
+            )
+            .justify_end()
+            .when(!is_centered, |it| it.ml_auto()),
+        );
     div().relative().child(row).child(marks.shadows_below(&p))
+}
+
+/// Whether the search field was open, and since when it opens or closes.
+#[derive(Default)]
+struct Fold {
+    is_open: Option<bool>,
+    /// The width that it had then.
+    moves: Option<(f32, Instant)>,
+    width: f32,
+}
+
+/// The place of the search field, or of the button for it.
+struct Slot {
+    search: HeaderSearch,
+    width: f32,
+    /// How much of the field is to be seen, and not of the button.
+    unfolded: f32,
+    /// Whether the title and the groups have room beside it.
+    has_title: bool,
+    has_groups: bool,
+}
+
+fn slot(
+    search: HeaderSearch,
+    header: &Header,
+    start: f32,
+    spots: &Spots,
+    window: &mut Window,
+    cx: &mut App,
+) -> Slot {
+    let whole = spots.width("bar");
+    let whole = whole.unwrap_or_else(|| window.viewport_size().width.into());
+    let with_gap = |it: f32| if it > 0. { it + APART } else { 0. };
+    let part = |is_there: bool, name| match is_there {
+        true => with_gap(spots.width(name).unwrap_or(BUTTON)),
+        false => 0.,
+    };
+    let leading = start + part(!header.leading.is_empty(), "leading");
+    let groups = part(!header.groups.is_empty(), "groups");
+    let title = header.title.as_ref();
+    let title_width = title.map_or(0., |it| with_gap(title_width(it, window, cx)));
+    let free = match header.title.as_ref().is_some_and(|it| it.centered) {
+        true => (whole - title_width) / 2. - APART / 2.,
+        false => whole - leading - title_width,
+    };
+    let free = free - groups - EDGE;
+    // While it has something to show, it takes the room of the others.
+    let is_used = search.input.focus_handle(cx).is_focused(window)
+        || !search.input.read(cx).value().is_empty();
+    let (least, most) = SEARCH;
+    let is_open = free >= least || is_used;
+    let to = match (is_open, free >= least) {
+        (false, _) => control::GLASS,
+        (true, true) => free.min(most),
+        (true, false) => {
+            let more = if groups > 0. {
+                control::GLASS + MORE_GAP
+            } else {
+                0.
+            };
+            (whole - leading - more - EDGE).clamp(control::GLASS, most)
+        }
+    };
+    let id = format!("header-search-{}", search.input.entity_id());
+    let fold = window.use_keyed_state(SharedString::from(id), cx, |_, _| Fold::default());
+    let (width, unfolded, moves) = fold.update(cx, |fold, _| {
+        if fold
+            .is_open
+            .replace(is_open)
+            .is_some_and(|it| it != is_open)
+        {
+            fold.moves = Some((fold.width, Instant::now()));
+        }
+        let done = fold
+            .moves
+            .map_or(1., |(_, since)| unfolded(since.elapsed()));
+        if done >= 1. {
+            fold.moves = None;
+        }
+        let from = fold.moves.map_or(to, |(from, _)| from);
+        fold.width = from + (to - from) * done;
+        let shown = if is_open { done } else { 1. - done };
+        (fold.width, shown, fold.moves.is_some())
+    });
+    if moves {
+        window.request_animation_frame();
+    }
+    let left = whole - leading - width - EDGE;
+    Slot {
+        search,
+        width,
+        unfolded,
+        has_title: title.is_some_and(|it| it.centered) || left - groups >= title_width - 1.,
+        has_groups: groups == 0. || left >= groups - 1.,
+    }
+}
+
+impl Slot {
+    fn show(
+        self,
+        disabled: bool,
+        (spots, marks): (&Spots, &Capsules),
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let input = self.search.input.clone();
+        let glass_icon = Glyph::from(Icon::Search).symbol("magnifyingglass");
+        if self.unfolded <= 0. {
+            let click = move |window: &mut Window, cx: &mut App| {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            };
+            let it = HeaderButton::new("header-search", glass_icon, self.search.label)
+                .on_click(click)
+                .disabled(disabled);
+            return capsules(
+                vec![it],
+                Side::Search,
+                disabled,
+                (spots, marks),
+                p,
+                window,
+                cx,
+            );
+        }
+        // The one goes in the first half of the way, and the other comes then.
+        let old = (1. - 2. * self.unfolded).max(0.);
+        let new = (2. * self.unfolded - 0.6).clamp(0., 1.);
+        let ink = control::glass_ink(disabled, p, window);
+        let field = SearchField::new(&input, self.search.label)
+            .in_bar()
+            .disabled(disabled)
+            .faded(new)
+            .width(self.width);
+        div()
+            .relative()
+            .flex_none()
+            .child(marks.mark())
+            .child(field)
+            .when(old > 0., |it| {
+                let icon = icons::mark(glass_icon, Spot::Bar, ink, window).element;
+                let icon = div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .size(px(control::GLASS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(old)
+                    .child(icon);
+                it.child(icon)
+            })
+    }
+}
+
+/// The button for the groups that have no room beside the search field.
+fn more(
+    groups: Vec<Vec<HeaderButton>>,
+    disabled: bool,
+    (spots, marks): (&Spots, &Capsules),
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let mut entries = Vec::new();
+    for group in groups {
+        if !entries.is_empty() {
+            entries.push(Entry::separator());
+        }
+        entries.extend(group.into_iter().map(|it| {
+            let off = it.disabled;
+            let entry = match (it.opens.menu, it.opens.click) {
+                (Some(menu), _) => Entry::submenu(it.label, (*menu).clone()),
+                (None, Some(click)) => Entry::new(it.label, move |window, cx| click(window, cx))
+                    .checked(it.pressed == Some(true)),
+                (None, None) => Entry::new(it.label, |_, _| {}).disabled(true),
+            };
+            if off { entry.disabled(true) } else { entry }
+        }));
+    }
+    let label = words(cx).more;
+    let face = Face {
+        icon: Some(Glyph::from(Icon::ChevronsRight).symbol("chevron.right.2")),
+        label: label.clone(),
+        is_lone: true,
+        disabled,
+        ..Face::default()
+    };
+    let opens = Opens {
+        menu: Some(Rc::new(entries)),
+        click: None,
+    };
+    let id = SharedString::from("header-more");
+    let button = pressable(
+        |is_open, window| face.show("header-more".into(), is_open, p, window),
+        id,
+        label,
+        opens,
+        (disabled, None),
+        spots,
+        p,
+        window,
+        cx,
+    );
+    glass(div(), p, window).child(marks.mark()).child(button)
+}
+
+/// How wide the title is with its whole text.
+fn title_width(title: &HeaderTitle, window: &Window, cx: &App) -> f32 {
+    let name = control::text_width(&title.name, size::BASE, FontWeight::SEMIBOLD, window, cx);
+    let normal = FontWeight::NORMAL;
+    let status = control::text_width(&title.status, size::CAPTION, normal, window, cx);
+    // The dot and the arrow with the room beside them.
+    let status = f32::from(status) + if title.dot.is_some() { 10. } else { 0. };
+    let arrow = if title.opens.is_none() { 0. } else { 15. };
+    f32::from(name).max(status) + arrow + TITLE_PADDING
+}
+
+/// The name of a preferences window over its pages.
+pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut App) -> Div {
+    /// From the top of the window to the name, and to the tabs.
+    const NAME: f32 = 7.;
+    const TOP: f32 = 32.;
+    let p = palette(cx);
+    let is_active = window.is_window_active();
+    let quiet = match is_active {
+        true => p.overlay(0.651, 0.533),
+        false => p.overlay(0.278, 0.27),
+    };
+    let name = div()
+        .absolute()
+        .top(px(NAME))
+        .w_full()
+        .text_center()
+        .text_size(px(size::BASE))
+        .line_height(px(16.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(quiet)
+        .child(header.name_over(&tabs));
+    let count = tabs.all.len();
+    let all: Vec<_> = tabs
+        .all
+        .iter()
+        .enumerate()
+        .map(|(number, it)| {
+            tab(it, &tabs, header.disabled, &p, window, cx)
+                .aria_position_in_set(number + 1)
+                .aria_size_of_set(count)
+        })
+        .collect();
+    let row = div()
+        .id("header-tabs")
+        .role(Role::TabList)
+        .absolute()
+        .top(px(TOP))
+        .w_full()
+        .flex()
+        .justify_center()
+        .gap(px(1.))
+        .children(all);
+    let bar = div()
+        .relative()
+        .h(px(TABS_HEIGHT))
+        .whitespace_nowrap()
+        .child(name)
+        .child(row);
+    match cfg!(target_os = "macos") {
+        true => move_window(bar),
+        false => bar,
+    }
+}
+
+fn tab(
+    tab: &super::HeaderTab,
+    tabs: &Tabs,
+    disabled: bool,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    const RADIUS: f32 = 8.;
+    let is_chosen = tab.id == tabs.chosen;
+    let (icon, label) = match (window.is_window_active(), is_chosen) {
+        _ if disabled => (p.text_disabled, p.text_disabled),
+        (true, true) => (p.accent, p.accent),
+        (true, false) => (p.overlay(0.557, 0.533), p.overlay(0.565, 0.5)),
+        (false, true) => (p.overlay(0.55, 0.548), p.overlay(0.55, 0.5)),
+        (false, false) => (p.overlay(0.5, 0.533), p.overlay(0.25, 0.25)),
+    };
+    let id = SharedString::from(format!("header-tab-{}", tab.id));
+    let (focus, ring) = control::focus(id.clone(), !disabled, window, cx);
+    let act = tabs.act(&tab.id);
+    let mark = icons::mark(tab.icon.clone(), Spot::Tab, icon, window).element;
+    div()
+        .id(id)
+        .role(Role::Tab)
+        .aria_label(tab.label.clone())
+        .aria_selected(is_chosen)
+        .aria_disabled(disabled)
+        .relative()
+        .flex_none()
+        .min_w(px(55.))
+        .h(px(48.))
+        .px(px(6.5))
+        .flex()
+        .flex_col()
+        .items_center()
+        .when(is_chosen, |it| control::glass_plate(it, RADIUS, p, window))
+        // The middle of the icon is 16 points below the upper edge.
+        .child(
+            div()
+                .h(px(29.))
+                .pt(px(3.))
+                .flex()
+                .items_center()
+                .child(mark),
+        )
+        .child(
+            div()
+                .text_size(px(size::CAPTION))
+                .line_height(px(14.))
+                .text_color(label)
+                .child(tab.label.clone()),
+        )
+        .track_focus(&focus)
+        .when(ring, |it| it.child(focus_ring(RADIUS, p)))
+        // A press on a tab does not move the window.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(!disabled, |it| {
+            it.on_click(move |_, window, cx| act(window, cx))
+        })
 }
 
 /// The header is where the title bar would be. The system moves a window by
@@ -185,6 +617,7 @@ fn move_window(row: Div) -> Div {
 enum Side {
     Leading(usize),
     Trailing(usize),
+    Search,
 }
 
 /// How many buttons a capsule has, and the room of those that went, since when.
@@ -243,6 +676,7 @@ fn capsules(
             let (name, group) = match side {
                 Side::Leading(group) => ("leading", group),
                 Side::Trailing(group) => ("trailing", group),
+                Side::Search => ("search", 0),
             };
             let room = match alone {
                 true => 0.,
@@ -262,7 +696,7 @@ fn capsules(
                 .map(|it| match side {
                     _ if room == 0. => it,
                     Side::Leading(_) => it.pr(px(1. + room)),
-                    Side::Trailing(_) => it.pl(px(1. + room)),
+                    Side::Trailing(_) | Side::Search => it.pl(px(1. + room)),
                 })
                 .child(marks.mark())
                 .children(part)
@@ -289,7 +723,8 @@ fn button(
         width.ceil()
     });
     let face = Face {
-        icon: Some(button.icon),
+        icon: button.icon,
+        pressed: button.pressed.filter(|_| button.opens.menu.is_none()),
         label: button.label.clone(),
         tip: button.tip,
         worded: button.worded,
@@ -298,6 +733,7 @@ fn button(
         badge: button.badge,
         marked: button.marked,
         ring: button.ring,
+        in_header: true,
         is_lone,
         disabled,
         ..Face::default()
@@ -308,7 +744,7 @@ fn button(
         button.id,
         button.label,
         button.opens,
-        disabled,
+        (disabled, button.pressed),
         spots,
         p,
         window,
@@ -361,6 +797,7 @@ fn title(
                 .min_w(px(0.))
                 .flex()
                 .flex_col()
+                .when(title.centered, |it| it.items_center())
                 .child(name)
                 .when(!title.status.is_empty(), |it| it.child(status)),
         );
@@ -380,7 +817,7 @@ fn title(
         TITLE.into(),
         label,
         title.opens,
-        disabled,
+        (disabled, None),
         spots,
         p,
         window,
@@ -395,7 +832,7 @@ fn pressable(
     id: SharedString,
     label: SharedString,
     opens: Opens,
-    disabled: bool,
+    (disabled, pressed): (bool, Option<bool>),
     spots: &Spots,
     p: &Palette,
     window: &mut Window,
@@ -436,6 +873,9 @@ fn pressable(
         .aria_label(label)
         .aria_disabled(disabled)
         .when(has_menu, |it| it.aria_expanded(is_open))
+        .when_some(pressed.filter(|_| !has_menu), |it, on| {
+            it.aria_toggled(if on { Toggled::True } else { Toggled::False })
+        })
         // A press on a button does not move the window.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(spots.mark(id))

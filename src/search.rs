@@ -27,6 +27,8 @@ struct Shape {
     /// The side of the button that clears the field, and the room beside it.
     clear: f32,
     beside: f32,
+    /// Whether it is a capsule of glass, as in a toolbar.
+    in_bar: bool,
 }
 
 const NORMAL: Shape = Shape {
@@ -38,6 +40,7 @@ const NORMAL: Shape = Shape {
     down: 0.5,
     clear: 13.,
     beside: 5.5,
+    in_bar: false,
 };
 
 const SMALL: Shape = Shape {
@@ -49,6 +52,19 @@ const SMALL: Shape = Shape {
     down: 0.,
     clear: 11.,
     beside: 3.5,
+    in_bar: false,
+};
+
+const IN_BAR: Shape = Shape {
+    height: control::GLASS,
+    text: size::BASE,
+    line: 16.,
+    glass: 10.5,
+    begins: 32.,
+    down: 0.,
+    clear: 13.,
+    beside: 11.,
+    in_bar: true,
 };
 
 /// A field for what to look for, over the state of the toolkit's editor. While
@@ -59,6 +75,10 @@ pub struct SearchField {
     label: SharedString,
     width: Option<f32>,
     is_small: bool,
+    in_bar: bool,
+    /// How much of what is in it is to be seen.
+    opacity: f32,
+    disabled: bool,
 }
 
 impl SearchField {
@@ -69,12 +89,31 @@ impl SearchField {
             label: label.into(),
             width: None,
             is_small: false,
+            in_bar: false,
+            opacity: 1.,
+            disabled: false,
         }
     }
 
     /// A width in points; otherwise the field fills its parent.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// As in a toolbar.
+    pub(crate) fn in_bar(mut self) -> Self {
+        self.in_bar = true;
+        self
+    }
+
+    pub(crate) fn faded(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -109,21 +148,32 @@ fn clear_sign(side: f32, spot: Spot, color: Hsla, ground: Hsla, window: &Window)
 impl RenderOnce for SearchField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
-        let (shape, spot) = match self.is_small {
-            true => (SMALL, Spot::SmallField),
-            false => (NORMAL, Spot::Field),
+        let (shape, spot) = match (self.in_bar, self.is_small) {
+            (true, _) => (IN_BAR, Spot::Field),
+            (false, true) => (SMALL, Spot::SmallField),
+            (false, false) => (NORMAL, Spot::Field),
         };
         let focus = self.input.focus_handle(cx);
-        let focused = focus.is_focused(window);
+        let focused = focus.is_focused(window) && !self.disabled;
         select_on_entry(&self.input, focused, window, cx);
         self.input
             .update(cx, |input, _| input.set_clean_on_escape(true));
         let radius = shape.height / 2.;
         // That of the placeholder.
-        let quiet = p.bg_field.blend(p.overlay(0.46, 0.6));
+        let (quiet, ground) = match shape.in_bar {
+            true => (p.bg.blend(p.glass).blend(p.overlay(0.5, 0.52)), p.glass),
+            false => (p.bg_field.blend(p.overlay(0.46, 0.6)), p.bg_field),
+        };
+        let ink = match (self.disabled, shape.in_bar && !focused) {
+            (true, _) => p.text_disabled,
+            // As in a toolbar of the system while the keyboard is elsewhere.
+            (false, true) => quiet,
+            (false, false) => p.control_text,
+        };
         let glass = Glyph::from(Icon::Search).symbol("magnifyingglass");
         let (input, name) = (self.input.clone(), words(cx).clear);
-        let clear = (!self.input.read(cx).value().is_empty()).then(|| {
+        let has_text = !self.input.read(cx).value().is_empty();
+        let clear = (has_text && !self.disabled).then(|| {
             div()
                 .id(("clear", self.input.entity_id()))
                 .role(Role::Button)
@@ -137,7 +187,7 @@ impl RenderOnce for SearchField {
                 .items_center()
                 .justify_center()
                 .cursor_default()
-                .child(clear_sign(shape.clear, spot, quiet, p.bg_field, window))
+                .child(clear_sign(shape.clear, spot, quiet, ground, window))
                 // The keyboard stays in the field.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -145,7 +195,8 @@ impl RenderOnce for SearchField {
                 })
                 .on_click(move |_, window, cx| {
                     input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
+                        // As typed, so the app hears of it.
+                        input.replace_all("", window, cx);
                         input.focus(window, cx);
                     });
                 })
@@ -158,11 +209,16 @@ impl RenderOnce for SearchField {
             .appearance(false)
             .text_size(px(shape.text))
             .line_height(px(shape.line))
-            .text_color(p.control_text)
+            .text_color(ink)
+            .disabled(self.disabled)
             .px(px(0.))
             .role(Role::SearchInput)
             .aria_label(self.label);
-        control::round_field(radius, focused && window.is_window_active(), &p)
+        let field = match shape.in_bar {
+            true => control::glass_plate(div().relative(), radius, &p, window),
+            false => control::round_field(radius, focused && window.is_window_active(), &p),
+        };
+        field
             .h(px(shape.height))
             .flex()
             .items_center()
@@ -180,13 +236,20 @@ impl RenderOnce for SearchField {
                     .h_full()
                     .flex()
                     .items_center()
+                    .opacity(self.opacity)
                     .child(icons::mark(glass, spot, quiet, window).element),
             )
-            .child(text)
+            .child(div().flex_1().min_w_0().opacity(self.opacity).child(text))
             .children(clear)
             // A press beside the text goes to it, too.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx);
+            .when(!self.disabled, |it| {
+                it.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    if shape.in_bar {
+                        // It would move the window.
+                        cx.stop_propagation();
+                    }
+                })
             })
     }
 }

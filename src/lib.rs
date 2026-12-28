@@ -52,7 +52,7 @@ pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
 };
 pub use group::{Group, Row};
-pub use header::{Header, HeaderButton, HeaderPanel, HeaderTitle};
+pub use header::{Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab, HeaderTitle};
 pub use icons::{Glyph, Icon, icon};
 pub use list::ListRow;
 pub use menu::{Entry, MenuButton, MenuHandle};

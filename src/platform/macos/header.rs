@@ -6,16 +6,22 @@
 //! and [`Inner::sync`] gives it to AppKit on a later turn of the main loop.
 
 use super::{menu, symbol};
-use crate::header::{Act, HEIGHT, Header, HeaderButton, HeaderTitle, Opens, PanelSpot, TITLE};
+use crate::header::{
+    Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTab, HeaderTitle, Opens,
+    PanelSpot, TABS_HEIGHT, TITLE,
+};
 use crate::icons::Icons;
 use crate::menu::{Entry, nth};
 use crate::progress;
 use block2::RcBlock;
+use gpui_kit::component::input::{self, InputEvent, InputState};
 use gpui_kit::{
-    App, AssetSource, AsyncWindowContext, Hsla, Pixels, SharedString, Size, Window, point, px,
+    App, AssetSource, AsyncWindowContext, Context, Div, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement as _, Keystroke, Pixels, SharedString, Size, Styled as _, WeakFocusHandle,
+    Window, div, point, px,
 };
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
     AllocAnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class,
     msg_send, sel,
@@ -39,6 +45,11 @@ const PRESS: &str = "press:";
 const MENU: &str = "menu:";
 /// A button that keeps its width.
 const ROOM: &str = "room:";
+/// A button that is on or off.
+const TOGGLE: &str = "toggle:";
+const TAB: &str = "tab:";
+/// The search field.
+const SEARCH: &str = "header-search";
 const SPACE: &str = "NSToolbarSpaceItem";
 const STRETCH: &str = "NSToolbarFlexibleSpaceItem";
 
@@ -52,12 +63,20 @@ const COMES: Duration = Duration::from_millis(600);
 const TITLE_WIDTH: f64 = 320.;
 
 fn identifiers(header: &Header) -> Vec<String> {
+    if let Some(tabs) = &header.tabs {
+        return tabs
+            .all
+            .iter()
+            .map(|it| format!("{TAB}{}", it.id))
+            .collect();
+    }
     let group = |buttons: &Vec<HeaderButton>| -> Vec<String> {
         let name = |it: &HeaderButton| {
-            let kind = match (&it.opens.menu, &it.room) {
-                (Some(_), _) => MENU,
-                (None, Some(_)) => ROOM,
-                (None, None) => PRESS,
+            let kind = match (&it.opens.menu, it.pressed, &it.room) {
+                (Some(_), ..) => MENU,
+                (None, Some(_), _) => TOGGLE,
+                (None, None, Some(_)) => ROOM,
+                (None, None, None) => PRESS,
             };
             format!("{kind}{}", it.id)
         };
@@ -68,7 +87,11 @@ fn identifiers(header: &Header) -> Vec<String> {
         names.extend(group(buttons));
         names.push(SPACE.into());
     }
-    if header.title.is_some() {
+    if let Some(title) = &header.title {
+        // The system centres only what has room on both sides.
+        if title.centered {
+            names.push(STRETCH.into());
+        }
         names.push(TITLE.into());
     }
     names.push(STRETCH.into());
@@ -78,12 +101,18 @@ fn identifiers(header: &Header) -> Vec<String> {
         }
         names.extend(group(buttons));
     }
+    if header.search.is_some() {
+        if !header.groups.is_empty() {
+            names.push(SPACE.into());
+        }
+        names.push(SEARCH.into());
+    }
     names
 }
 
 fn name_of(identifier: &NSString) -> SharedString {
     let identifier = identifier.to_string();
-    let kinds = [PRESS, MENU, ROOM];
+    let kinds = [PRESS, MENU, ROOM, TOGGLE, TAB];
     let name = kinds.iter().find_map(|it| identifier.strip_prefix(it));
     name.unwrap_or(&identifier).to_string().into()
 }
@@ -105,6 +134,9 @@ fn title_text(title: &HeaderTitle) -> Retained<NSAttributedString> {
     let add = |part: &str, font: &NSFont, color: &NSColor| {
         let style = NSMutableParagraphStyle::new();
         style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        if title.centered {
+            style.setAlignment(NSTextAlignment::Center);
+        }
         let values: [&AnyObject; 3] = [font, color, &style];
         // SAFETY: the keys are constants of AppKit, each with a value of its
         // class.
@@ -189,6 +221,31 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Delegate {}
 
+    unsafe impl NSControlTextEditingDelegate for Delegate {
+        #[unsafe(method(controlTextDidChange:))]
+        fn typed(&self, _: &NSNotification) {
+            if let Some(inner) = self.inner() {
+                inner.typed();
+            }
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn command(&self, _: &NSControl, _: &NSTextView, command: Sel) -> bool {
+            self.inner().is_some_and(|it| it.command(command))
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for Delegate {}
+
+    unsafe impl NSSearchFieldDelegate for Delegate {
+        #[unsafe(method(searchFieldDidEndSearching:))]
+        fn cleared(&self, _: &NSSearchField) {
+            if let Some(inner) = self.inner() {
+                inner.typed();
+            }
+        }
+    }
+
     unsafe impl NSToolbarDelegate for Delegate {
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
         fn item(
@@ -205,12 +262,70 @@ define_class!(
             self.identifiers()
         }
 
+        #[unsafe(method_id(toolbarSelectableItemIdentifiers:))]
+        fn selectable(&self, _: &NSToolbar) -> Retained<NSArray<NSString>> {
+            let has_tabs = self.inner().is_some_and(|it| it.wanted().tabs.is_some());
+            match has_tabs {
+                true => self.identifiers(),
+                false => NSArray::new(),
+            }
+        }
+
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed(&self, _: &NSToolbar) -> Retained<NSArray<NSString>> {
             self.identifiers()
         }
     }
 );
+
+/// Tells when it gets the keyboard. Its delegate hears of that only once
+/// something was typed.
+struct FieldLinks {
+    inner: RefCell<Weak<Inner>>,
+}
+
+define_class!(
+    // SAFETY: the methods call those of NSSearchField, and the class has no
+    // `Drop`.
+    #[unsafe(super(NSSearchField))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = FieldLinks]
+    #[name = "GpuiLaminaSearchField"]
+    struct SearchField;
+
+    impl SearchField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first(&self) -> bool {
+            // SAFETY: the method of the class above.
+            let does: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            self.tell();
+            does
+        }
+
+        #[unsafe(method(textDidEndEditing:))]
+        fn ended(&self, notification: &NSNotification) {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
+            self.tell();
+        }
+    }
+);
+
+impl SearchField {
+    fn new(inner: &Rc<Inner>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(FieldLinks {
+            inner: RefCell::new(Rc::downgrade(inner)),
+        });
+        // SAFETY: the initializer of NSSearchField.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn tell(&self) {
+        if let Some(inner) = self.ivars().inner.borrow().upgrade() {
+            inner.follow_keyboard_later();
+        }
+    }
+}
 
 impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -245,6 +360,30 @@ impl Delegate {
             self.dress_title(&item, header.title.as_ref()?, header.disabled);
             return Some(item);
         }
+        if name == SEARCH {
+            let item = NSSearchToolbarItem::initWithItemIdentifier(
+                NSSearchToolbarItem::alloc(mtm),
+                identifier,
+            );
+            let field = SearchField::new(&self.inner()?, mtm);
+            // SAFETY: the delegate lives as long as the toolbar.
+            unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
+            item.setSearchField(&field);
+            Self::dress_search(&item, header.search.as_ref()?, header.disabled);
+            return Some(item.into_super());
+        }
+        if let Some(tabs) = &header.tabs {
+            let tab = tabs.all.iter().find(|it| it.id == name)?;
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
+            // SAFETY: as for the other items.
+            unsafe {
+                item.setTarget(Some(self));
+                item.setAction(Some(sel!(press:)));
+            }
+            item.setAutovalidates(false);
+            self.dress_tab(&item, tab, header.disabled);
+            return Some(item);
+        }
         let button = header.buttons().find(|it| it.id == name)?;
         let item = match button.opens.menu {
             Some(_) => {
@@ -267,8 +406,13 @@ impl Delegate {
                 item
             }
         };
-        if identifier.to_string().starts_with(ROOM) {
-            item.setView(Some(&self.view_of(identifier)));
+        let kind = identifier.to_string();
+        if kind.starts_with(ROOM) || kind.starts_with(TOGGLE) {
+            let view = self.view_of(identifier);
+            if kind.starts_with(TOGGLE) {
+                view.setButtonType(NSButtonType::PushOnPushOff);
+            }
+            item.setView(Some(&view));
         }
         item.setAutovalidates(false);
         item.setBordered(true);
@@ -293,10 +437,44 @@ impl Delegate {
         view
     }
 
-    /// Gives the view of an item its look, and the width that it has with the
-    /// label `room`.
-    fn dress_view(view: &NSButton, button: &HeaderButton, room: &str, image: Option<&NSImage>) {
+    fn dress_tab(&self, item: &NSToolbarItem, tab: &HeaderTab, disabled: bool) {
+        let assets = self.inner().map(|it| it.assets.clone());
+        let image = assets.and_then(|it| symbol::of_tab(&tab.icon, &tab.label, &*it));
+        item.setImage(image.as_deref());
+        item.setLabel(&NSString::from_str(&tab.label));
+        item.setEnabled(!disabled);
+    }
+
+    fn dress_search(item: &NSSearchToolbarItem, search: &HeaderSearch, disabled: bool) {
+        let label = NSString::from_str(&search.label);
+        let field = item.searchField();
+        field.setPlaceholderString(Some(&NSString::from_str(&search.placeholder)));
+        field.setAccessibilityLabel(Some(&label));
+        field.setEnabled(!disabled);
+        item.setLabel(&label);
+        item.setEnabled(!disabled);
+    }
+
+    /// Gives the view of an item its look, and with `room` the width that it
+    /// has with that label.
+    fn dress_view(
+        view: &NSButton,
+        button: &HeaderButton,
+        room: Option<&str>,
+        image: Option<&NSImage>,
+    ) {
         view.setImage(image);
+        view.setToolTip(Some(&NSString::from_str(&button.tooltip())));
+        let label = NSString::from_str(&button.label);
+        view.setAccessibilityLabel(Some(&label));
+        view.setImagePosition(match (image, button.worded) {
+            (None, _) => NSCellImagePosition::NoImage,
+            (Some(_), false) => NSCellImagePosition::ImageOnly,
+            (Some(_), true) => NSCellImagePosition::ImageLeading,
+        });
+        let Some(room) = room else {
+            return view.setTitle(&label);
+        };
         view.setTitle(&NSString::from_str(room));
         let width = view.intrinsicContentSize().width;
         let anchor = view.widthAnchor();
@@ -312,8 +490,7 @@ impl Delegate {
                 new.setActive(true);
             }
         }
-        view.setTitle(&NSString::from_str(&button.label));
-        view.setToolTip(Some(&NSString::from_str(&button.tooltip())));
+        view.setTitle(&label);
     }
 
     /// Gives an item the look of its button.
@@ -322,11 +499,14 @@ impl Delegate {
         let assets = self.inner().map(|it| it.assets.clone());
         let shown = match button.ring {
             Some(ring) => symbol::picture(&ring.file(), f64::from(progress::FILE)),
-            None => assets.and_then(|it| symbol::image(&button.icon, &button.label, 18., &*it)),
+            None => {
+                let icon = button.icon.as_ref().zip(assets);
+                icon.and_then(|(icon, it)| symbol::image(icon, &button.label, 18., &*it))
+            }
         };
         let view = item.view().and_then(|it| it.downcast::<NSButton>().ok());
-        if let (Some(view), Some(room)) = (&view, &button.room) {
-            Self::dress_view(view, button, room, shown.as_deref());
+        if let Some(view) = &view {
+            Self::dress_view(view, button, button.room.as_deref(), shown.as_deref());
             view.setEnabled(!disabled && !button.disabled);
         }
         item.setImage(shown.as_deref());
@@ -476,15 +656,14 @@ fn on_screen(view: &NSView) -> Option<NSRect> {
     view.window().map(|it| it.convertRectToScreen(bounds))
 }
 
-/// The button in `view` that shows this very picture.
-fn button_with(view: &NSView, picture: &NSImage) -> Option<Retained<NSView>> {
-    view.subviews().iter().find_map(|it| {
-        let own = it.downcast_ref::<NSButton>().and_then(|it| it.image());
-        match own.is_some_and(|it| std::ptr::eq(&*it, picture)) {
+/// The button in `view` that `is_it`.
+fn button_in(view: &NSView, is_it: &dyn Fn(&NSButton) -> bool) -> Option<Retained<NSView>> {
+    view.subviews().iter().find_map(
+        |it| match it.downcast_ref::<NSButton>().is_some_and(is_it) {
             true => Some(it),
-            false => button_with(&it, picture),
-        }
-    })
+            false => button_in(&it, is_it),
+        },
+    )
 }
 
 struct Inner {
@@ -508,19 +687,42 @@ struct Inner {
     left: RefCell<Option<SharedString>>,
     height: Cell<Pixels>,
     is_waiting: Cell<bool>,
+    search: Search,
+}
+
+/// The search field, whose text and keyboard the editor of the toolkit has to
+/// follow, and the other way round.
+struct Search {
+    /// Has the keyboard in the toolkit while the field has that of the window.
+    /// The editor itself would take keys that are for the field.
+    focus: FocusHandle,
+    /// What had the keyboard before.
+    before: RefCell<Option<WeakFocusHandle>>,
+    /// The text that both have.
+    text: RefCell<String>,
+    /// Whether the field had the keyboard when it was last looked at.
+    is_active: Cell<bool>,
 }
 
 /// The header of one window.
 #[derive(Clone)]
 pub(crate) struct Bar(Rc<Inner>);
 
+thread_local! {
+    /// The number of toolbars so far.
+    static COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
 impl Bar {
     /// Nothing of the window changes before [`Self::show`].
     pub fn new(window: &Window, cx: &App) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let view = menu::view_of(window)?;
-        let toolbar =
-            NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("gpui-lamina"));
+        // The system gives toolbars of one name the same items and the same way
+        // to show them, and those of two windows differ.
+        let number = COUNT.with(|it| it.replace(it.get() + 1));
+        let name = NSString::from_str(&format!("gpui-lamina-{number}"));
+        let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &name);
         let delegate = Delegate::new(mtm);
         let inner = Rc::new(Inner {
             cx: window.to_async(cx),
@@ -538,14 +740,52 @@ impl Bar {
             left: RefCell::default(),
             height: Cell::new(px(HEIGHT)),
             is_waiting: Cell::default(),
+            search: Search {
+                focus: cx.focus_handle(),
+                before: RefCell::default(),
+                text: RefCell::default(),
+                is_active: Cell::default(),
+            },
         });
         *inner.delegate.ivars().inner.borrow_mut() = Rc::downgrade(&inner);
         Some(Self(inner))
     }
 
+    /// What stands for the search field in the toolkit.
+    pub fn search(&self, search: Option<&HeaderSearch>, window: &Window, cx: &App) -> Option<Div> {
+        let own = &self.0.search;
+        let input = search?.input.read(cx).focus_handle(cx);
+        if let Some(focus) = window.focused(cx)
+            && focus != own.focus
+            && focus != input
+        {
+            *own.before.borrow_mut() = Some(focus.downgrade());
+        }
+        let undo = |again: bool| {
+            let inner = Rc::downgrade(&self.0);
+            move || {
+                if let Some(inner) = inner.upgrade() {
+                    inner.undo(again);
+                }
+            }
+        };
+        let (undo, redo) = (undo(false), undo(true));
+        Some(
+            div()
+                .absolute()
+                .size_0()
+                .track_focus(&own.focus)
+                .on_action(move |_: &input::Undo, _, _| undo())
+                .on_action(move |_: &input::Redo, _, _| redo()),
+        )
+    }
+
     /// Makes the toolbar show `header`, and returns how much of the window
     /// is under it.
     pub fn show(&self, header: Header) -> Pixels {
+        if self.0.built.borrow().is_none() && header.tabs.is_some() {
+            self.0.height.set(px(TABS_HEIGHT));
+        }
         *self.0.wanted.borrow_mut() = Rc::new(header);
         self.0.sync_later();
         self.0.height.get()
@@ -648,6 +888,8 @@ impl Inner {
             Some(built) if built.looks_like(&wanted) => {}
             Some(built) => self.change(&built, &wanted),
         }
+        self.settle(&wanted);
+        self.sync_search(&wanted);
         let covered = self.view.frame().size.height - self.window.contentLayoutRect().size.height;
         let height = px(covered.max(0.) as f32);
         let resized = self.height.replace(height) != height;
@@ -659,10 +901,7 @@ impl Inner {
     fn start(self: &Rc<Self>) {
         self.toolbar
             .setDelegate(Some(ProtocolObject::from_ref(&*self.delegate)));
-        self.toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
-        self.window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        self.window
-            .setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        self.style(&self.wanted());
         self.window.setToolbar(Some(&self.toolbar));
         let inner = Rc::downgrade(self);
         let watch = RcBlock::new(move |event: NonNull<NSEvent>| {
@@ -679,12 +918,256 @@ impl Inner {
         *self.monitor.borrow_mut() = monitor;
     }
 
+    fn style(&self, wanted: &Header) {
+        let (mode, style, title) = match wanted.tabs {
+            Some(_) => (
+                NSToolbarDisplayMode::IconAndLabel,
+                NSWindowToolbarStyle::Preference,
+                NSWindowTitleVisibility::Visible,
+            ),
+            None => (
+                NSToolbarDisplayMode::IconOnly,
+                NSWindowToolbarStyle::Unified,
+                NSWindowTitleVisibility::Hidden,
+            ),
+        };
+        self.toolbar.setDisplayMode(mode);
+        self.window.setToolbarStyle(style);
+        self.window.setTitleVisibility(title);
+        self.centre(wanted);
+    }
+
+    fn centre(&self, wanted: &Header) {
+        let is_centered = wanted.title.as_ref().is_some_and(|it| it.centered);
+        let middle = match is_centered && wanted.tabs.is_none() {
+            true => NSSet::from_retained_slice(&[NSString::from_str(TITLE)]),
+            false => NSSet::new(),
+        };
+        self.toolbar.setCenteredItemIdentifiers(&middle);
+    }
+
+    /// Puts right what a press changed by itself: the system turns a button on
+    /// and chooses a tab, whether the app does so or not.
+    fn settle(&self, wanted: &Header) {
+        if let Some(tabs) = &wanted.tabs {
+            let chosen = NSString::from_str(&format!("{TAB}{}", tabs.chosen));
+            if self.toolbar.selectedItemIdentifier().as_deref() != Some(&*chosen) {
+                self.toolbar.setSelectedItemIdentifier(Some(&chosen));
+            }
+            let name = NSString::from_str(&wanted.name_over(tabs));
+            if self.window.title() != name {
+                self.window.setTitle(&name);
+            }
+        }
+        for item in self.toolbar.items() {
+            let identifier = item.itemIdentifier().to_string();
+            let Some(name) = identifier.strip_prefix(TOGGLE) else {
+                continue;
+            };
+            let button = wanted.buttons().find(|it| it.id == name);
+            let view = item.view().and_then(|it| it.downcast::<NSButton>().ok());
+            if let (Some(view), Some(is_on)) = (view, button.and_then(|it| it.pressed)) {
+                let state = match is_on {
+                    true => NSControlStateValueOn,
+                    false => NSControlStateValueOff,
+                };
+                if view.state() != state {
+                    view.setState(state);
+                }
+            }
+        }
+    }
+
+    fn search_item(&self) -> Option<Retained<NSSearchToolbarItem>> {
+        self.toolbar
+            .items()
+            .iter()
+            .find_map(|it| it.downcast::<NSSearchToolbarItem>().ok())
+    }
+
+    /// Gives the field the text and the keyboard that the app gave its editor.
+    fn sync_search(self: &Rc<Self>, wanted: &Header) {
+        let (Some(search), Some(item)) = (&wanted.search, self.search_item()) else {
+            return;
+        };
+        let field = item.searchField();
+        let own = self.search.focus.clone();
+        let input = search.input.clone();
+        let state = self.cx.clone().update(|window, cx| {
+            let text = input.read(cx).value();
+            let focus = input.read(cx).focus_handle(cx);
+            (text, focus.is_focused(window), own.is_focused(window))
+        });
+        let Ok((text, is_wanted, is_ours)) = state else {
+            return;
+        };
+        if *self.search.text.borrow() != *text {
+            *self.search.text.borrow_mut() = text.to_string();
+            field.setStringValue(&NSString::from_str(&text));
+        }
+        let is_active = field.currentEditor().is_some();
+        if is_wanted {
+            match is_active {
+                // SAFETY: the field uses no sender.
+                true => unsafe { field.selectText(None) },
+                false => item.beginSearchInteraction(),
+            }
+            // The window has the keyboard later if it is not active now, and
+            // the field then.
+            self.follow_keyboard_later();
+        } else if is_active && self.search.is_active.get() && !is_ours {
+            // The app gave the keyboard to something else.
+            self.window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    /// The field has another text.
+    fn typed(&self) {
+        let wanted = self.wanted();
+        let (Some(search), Some(item)) = (&wanted.search, self.search_item()) else {
+            return;
+        };
+        let text = item.searchField().stringValue().to_string();
+        if *self.search.text.borrow() == text {
+            return;
+        }
+        *self.search.text.borrow_mut() = text.clone();
+        let _ = self.cx.clone().update(|window, cx| {
+            // As typed, so the app hears of it.
+            let set = |input: &mut InputState, cx: &mut Context<InputState>| {
+                input.replace_all(text, window, cx);
+            };
+            search.input.update(cx, set);
+        });
+    }
+
+    /// Gives the keys that a field of one line has no use for to the app, as
+    /// the editor of the toolkit does. Returns whether something took it.
+    fn command(&self, command: Sel) -> bool {
+        let wanted = self.wanted();
+        let Some(search) = &wanted.search else {
+            return false;
+        };
+        let is_enter = command == sel!(insertNewline:);
+        let key = if is_enter {
+            "enter"
+        } else if command == sel!(moveUp:) {
+            "up"
+        } else if command == sel!(moveDown:) {
+            "down"
+        } else if command == sel!(scrollPageUp:) || command == sel!(pageUp:) {
+            "pageup"
+        } else if command == sel!(scrollPageDown:) || command == sel!(pageDown:) {
+            "pagedown"
+        } else if command == sel!(cancelOperation:) && self.search.text.borrow().is_empty() {
+            "escape"
+        } else {
+            return false;
+        };
+        let taken = self.cx.clone().update(|window, cx| {
+            if is_enter {
+                search.input.update(cx, |_, cx| {
+                    cx.emit(InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    });
+                });
+            }
+            let stroke = Keystroke::parse(key).ok();
+            stroke.is_some_and(|it| window.dispatch_keystroke(it, cx))
+        });
+        // The field would do nothing but say it again.
+        key == "escape" || taken.unwrap_or_default()
+    }
+
+    fn undo(&self, again: bool) {
+        let field = self.search_item().map(|it| it.searchField());
+        let editor = field.and_then(|it| it.currentEditor());
+        let Some(manager) = editor.and_then(|it| it.undoManager()) else {
+            return;
+        };
+        match again {
+            true => manager.redo(),
+            false => manager.undo(),
+        }
+    }
+
+    /// The field may still be about to get or to lose the keyboard.
+    fn follow_keyboard_later(self: &Rc<Self>) {
+        let inner = Rc::downgrade(self);
+        self.cx
+            .spawn(async move |_| {
+                if let Some(inner) = inner.upgrade() {
+                    inner.follow_keyboard();
+                }
+            })
+            .detach();
+    }
+
+    fn follow_keyboard(&self) {
+        let wanted = self.wanted();
+        let (Some(search), Some(item)) = (&wanted.search, self.search_item()) else {
+            return;
+        };
+        let is_active = item.searchField().currentEditor().is_some();
+        let was_active = self.search.is_active.replace(is_active);
+        let (own, input) = (&self.search.focus, &search.input);
+        let _ = self.cx.clone().update(|window, cx| {
+            if is_active {
+                let active = Active(Some((input.entity_id(), own.clone())));
+                cx.set_global(active);
+                if !own.is_focused(window) {
+                    window.focus(own, cx);
+                }
+            } else if was_active && own.is_focused(window) {
+                let before = self
+                    .search
+                    .before
+                    .borrow()
+                    .as_ref()
+                    .and_then(|it| it.upgrade());
+                match before {
+                    Some(before) => window.focus(&before, cx),
+                    None => window.blur(cx),
+                }
+            }
+            if is_active != was_active {
+                input.update(cx, |_, cx| {
+                    cx.emit(match is_active {
+                        true => InputEvent::Focus,
+                        false => InputEvent::Blur,
+                    });
+                });
+                window.refresh();
+            }
+        });
+        // Nothing has the keyboard after the field let it go.
+        let holder = self.window.firstResponder();
+        let is_window = holder.is_some_and(|it| it.downcast_ref::<NSWindow>().is_some());
+        if was_active && !is_active && is_window {
+            self.window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
     fn change(&self, built: &Header, wanted: &Header) {
+        if built.tabs.is_some() != wanted.tabs.is_some() {
+            self.style(wanted);
+        }
         if !built.is_built_like(wanted) {
             self.toolbar
                 .setItemIdentifiers(&self.delegate.identifiers());
+            self.centre(wanted);
         }
         let all = built.disabled != wanted.disabled;
+        if let Some(tabs) = &wanted.tabs {
+            for item in self.toolbar.items() {
+                let name = name_of(&item.itemIdentifier());
+                if let Some(tab) = tabs.all.iter().find(|it| it.id == name) {
+                    self.delegate.dress_tab(&item, tab, wanted.disabled);
+                }
+            }
+            return;
+        }
         for item in self.toolbar.items() {
             let name = name_of(&item.itemIdentifier());
             if name == TITLE {
@@ -693,6 +1176,12 @@ impl Inner {
                 {
                     self.delegate.dress_title(&item, title, wanted.disabled);
                 }
+                continue;
+            }
+            if let (Some(search), Some(item)) =
+                (&wanted.search, item.downcast_ref::<NSSearchToolbarItem>())
+            {
+                Delegate::dress_search(item, search, wanted.disabled);
                 continue;
             }
             let Some(button) = wanted.buttons().find(|it| it.id == name) else {
@@ -811,12 +1300,18 @@ impl Inner {
     /// hangs, in the view of the toolkit. None for one in the `»` menu.
     fn middle_of(&self, item: &NSToolbarItem, frame: &NSWindow) -> Option<Pixels> {
         let button = item.view().or_else(|| {
-            // An item does not tell its button, but that has the same picture.
+            // An item does not tell its button, but that has the same picture,
+            // or the same words.
             // In full screen it is in another window.
             let content = frame.parentWindow()?.contentView()?;
             // SAFETY: a view is in the window longer than this call.
             let root = unsafe { content.superview() }?;
-            button_with(&root, &*item.image()?)
+            match item.image() {
+                Some(picture) => button_in(&root, &|it| {
+                    it.image().is_some_and(|it| std::ptr::eq(&*it, &*picture))
+                }),
+                None => button_in(&root, &|it| it.title() == item.title()),
+            }
         })?;
         let (button, view) = (on_screen(&button)?, on_screen(&self.view)?);
         let middle = button.origin.x + button.size.width / 2.;
@@ -923,6 +1418,12 @@ impl Inner {
         if name == TITLE {
             return header.title.as_ref().map(|it| it.opens.clone());
         }
+        if let Some(tabs) = &header.tabs {
+            return Some(Opens {
+                click: Some(tabs.act(&name.to_owned().into())),
+                menu: None,
+            });
+        }
         let button = header.buttons().find(|it| it.id == name);
         button.map(|it| it.opens.clone())
     }
@@ -934,6 +1435,8 @@ impl Inner {
         if let Some(click) = self.opens(name).and_then(|it| it.click) {
             self.run(&click);
         }
+        // For `settle`.
+        self.redraw();
     }
 
     fn press_title(&self, button: &NSButton) {
