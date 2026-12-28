@@ -13,11 +13,11 @@ use crate::{Glyph, Icon, icon};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, Anchored, AnyElement, AnyWindowHandle, App, Bounds, DispatchPhase, Div, FocusHandle,
-    FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, RenderOnce,
-    Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Toggled, WeakEntity, Window, anchored, canvas, deferred, div, point, px,
+    Anchor, Anchored, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, DispatchPhase,
+    Div, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Toggled, WeakEntity, Window, anchored, canvas, deferred, div, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -135,9 +135,55 @@ impl Entry {
         }
     }
 
+    /// Whether a menu shows it as `other`. What they do may differ.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn looks_as(&self, other: &Self) -> bool {
+        let same_kind = match (&self.kind, &other.kind) {
+            (Kind::Submenu(own), Kind::Submenu(other)) => {
+                own.len() == other.len() && shared(own, other) == own.len()
+            }
+            (own, other) => std::mem::discriminant(own) == std::mem::discriminant(other),
+        };
+        same_kind
+            && (&self.label, &self.detail, &self.shortcut, &self.tip)
+                == (&other.label, &other.detail, &other.shortcut, &other.tip)
+            && self.icon == other.icon
+            && (self.checked, self.disabled) == (other.checked, other.disabled)
+    }
+
     fn can_light(&self) -> bool {
         self.action().is_some() || self.submenu_entries().is_some()
     }
+}
+
+/// How many entries at the top look the same.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn shared(old: &[Entry], new: &[Entry]) -> usize {
+    let pairs = old.iter().zip(new);
+    pairs.take_while(|(old, new)| old.looks_as(new)).count()
+}
+
+/// The entries that are lit once a menu has `new` ones: those with the same
+/// label.
+fn relit(lit: &[Option<usize>], old: &[Entry], new: &[Entry]) -> Vec<Option<usize>> {
+    let Some((first, inner)) = lit.split_first() else {
+        return Vec::new();
+    };
+    let was = first.and_then(|it| old.get(it));
+    let is = was.and_then(|was| {
+        let same = |it: &Entry| it.label == was.label && it.can_light();
+        // Labels may repeat.
+        let stays = first.filter(|it| new.get(*it).is_some_and(same));
+        stays.or_else(|| new.iter().position(same))
+    });
+    let submenus = |index: Option<usize>, entries: &[Entry]| {
+        index.and_then(|it| entries.get(it)?.submenu_entries().cloned())
+    };
+    let mut lit = vec![is];
+    if let (Some(old), Some(new)) = (submenus(*first, old), submenus(is, new)) {
+        lit.extend(relit(inner, &old, &new));
+    }
+    lit
 }
 
 /// The entry with a number. They count from 0 in the order of reading, that of
@@ -183,6 +229,8 @@ pub(crate) enum Place {
     Over(Bounds<Pixels>),
     /// With its corner there.
     Corner(Point<Pixels>),
+    /// For a row that is chosen, by the keyboard.
+    Row(Bounds<Pixels>),
 }
 
 /// A menu and the button that opens it.
@@ -192,6 +240,9 @@ pub(crate) struct Menu {
     /// The one that was drawn last, while it goes.
     last: Option<Last>,
     button: Rc<Cell<Bounds<Pixels>>>,
+    /// What that of a [`MenuHandle`] shows, first what it opened with.
+    versions: Vec<Rc<Vec<Entry>>>,
+    closed: Option<Action>,
 }
 
 impl Menu {
@@ -352,9 +403,13 @@ pub(crate) fn show(
             place,
             window,
             cx,
-            move |number, window, cx| {
+            move |chosen_now, window, cx| {
+                let action = chosen_now.and_then(|(version, number)| {
+                    let versions = &state.read(cx).versions;
+                    let entries = versions.get(version).unwrap_or(&chosen);
+                    nth(entries, number)?.action().cloned()
+                });
                 close(&state, None, window, cx);
-                let action = number.and_then(|it| nth(&chosen, it)?.action().cloned());
                 if let Some(action) = action {
                     action(window, cx);
                 }
@@ -413,6 +468,7 @@ fn corner(place: Place, entries: &[Entry]) -> (Point<Pixels>, Anchor) {
             (at + by(-12., -up), Anchor::TopLeft)
         }
         Place::Corner(at) => (at, Anchor::TopLeft),
+        Place::Row(row) => (row.bottom_left() + by(1., -1.), Anchor::TopLeft),
     }
 }
 
@@ -420,6 +476,8 @@ fn corner(place: Place, entries: &[Entry]) -> (Point<Pixels>, Anchor) {
 /// as the system's does then; otherwise it is gone at once, as after a press
 /// outside of it.
 fn close(state: &State, how: Option<(&Rc<Vec<Entry>>, bool)>, window: &mut Window, cx: &mut App) {
+    let closed = state.read(cx).closed.clone();
+    let closed = closed.filter(|_| state.read(cx).is_open());
     let before = state.update(cx, |state, cx| {
         cx.notify();
         let Some(Open::Drawn(menu)) = state.open.take() else {
@@ -435,6 +493,9 @@ fn close(state: &State, how: Option<(&Rc<Vec<Entry>>, bool)>, window: &mut Windo
     });
     if let Some(before) = before {
         window.focus(&before, cx);
+    }
+    if let Some(closed) = closed {
+        closed(window, cx);
     }
 }
 
@@ -1122,6 +1183,7 @@ pub struct MenuButton {
     choice: bool,
     below: bool,
     borderless: bool,
+    width: Option<f32>,
 }
 
 impl MenuButton {
@@ -1140,6 +1202,7 @@ impl MenuButton {
             choice: false,
             below: false,
             borderless: false,
+            width: None,
         }
     }
 
@@ -1157,6 +1220,17 @@ impl MenuButton {
     /// Without this it opens above.
     pub fn below(mut self) -> Self {
         self.below = true;
+        self
+    }
+
+    /// A width in points; otherwise it is as wide as its label. One that is too
+    /// long for it ends in dots.
+    pub fn width(self, width: f32) -> Self {
+        self.width_or_not(Some(width))
+    }
+
+    pub(crate) fn width_or_not(mut self, width: Option<f32>) -> Self {
+        self.width = width;
         self
     }
 
@@ -1204,13 +1278,18 @@ impl RenderOnce for MenuButton {
         let mark = state.read(cx).mark();
         // As in AppKit, the button has room for the widest of its entries, so
         // that its width stays when the choice changes.
-        let widths = self.choice.then(|| {
+        let widths = (self.choice && self.width.is_none()).then(|| {
             let labels = self.entries.iter().map(|it| div().child(it.label.clone()));
             div()
                 .h_0()
                 .overflow_hidden()
                 .invisible()
                 .children(labels.collect::<Vec<_>>())
+        });
+        let is_long = self.width.is_some_and(|width| {
+            let normal = FontWeight::NORMAL;
+            let label = control::text_width(&self.label, size::BASE, normal, window, cx);
+            f32::from(label) > width - if self.choice { 45. } else { 42. }
         });
         let entries = Rc::new(self.entries);
         let spoken = match self.spoken {
@@ -1258,6 +1337,12 @@ impl RenderOnce for MenuButton {
                 (_, true) => it.gap(px(18.)).pl(px(12.)).pr(px(10.)),
                 _ => it.gap(px(6.)).pl(px(9.)).pr(px(6.)),
             })
+            .when_some(self.width.filter(|_| !bare), |it, width| {
+                let it = it.w(px(width)).gap(px(13.));
+                // AppKit gives a label that is too long some of the room before
+                // it.
+                it.when(is_long, |it| it.pl(px(5.)))
+            })
             .when(!bare, |it| it.h(px(control::HEIGHT)))
             .whitespace_nowrap()
             .text_size(px(size::BASE))
@@ -1267,7 +1352,13 @@ impl RenderOnce for MenuButton {
                 it.child(icons::mark(name, Spot::Button, color, window).element)
             })
             .when(!self.label.is_empty(), |it| {
-                it.child(div().flex_1().child(self.label).children(widths))
+                it.child(
+                    div()
+                        .flex_1()
+                        .when(self.width.is_some(), |it| it.min_w_0().truncate())
+                        .child(self.label)
+                        .children(widths),
+                )
             })
             .map(|it| match (self.choice, self.disabled) {
                 _ if bare => it,
@@ -1288,8 +1379,156 @@ impl RenderOnce for MenuButton {
     }
 }
 
+/// A menu that a view opens itself, with entries that it makes at that moment:
+/// for the rows of a table, for the keyboard, or for entries that come only
+/// while it is open. The view keeps it, and has it among its children:
+///
+/// ```
+/// use gpui_kit::{Context, Div, InteractiveElement as _, MouseButton, ParentElement as _, div};
+/// use gpui_lamina::{Entry, MenuHandle};
+///
+/// struct Files {
+///     menu: MenuHandle,
+///     chosen: usize,
+/// }
+///
+/// impl Files {
+///     fn row(&self, row: usize, cx: &Context<Self>) -> Div {
+///         div().on_mouse_down(
+///             MouseButton::Right,
+///             cx.listener(move |this, event, window, cx| {
+///                 this.chosen = row;
+///                 cx.notify();
+///                 let entries = vec![Entry::new(format!("Open {row}"), |_, _| {})];
+///                 this.menu.open_by(event, entries, window, cx);
+///             }),
+///         )
+///     }
+///
+///     fn table(&self, cx: &Context<Self>) -> Div {
+///         let rows = (0..9).map(|it| self.row(it, cx));
+///         div().children(rows).child(self.menu.clone())
+///     }
+/// }
+/// ```
+#[derive(Clone, IntoElement)]
+pub struct MenuHandle(State);
+
+impl MenuHandle {
+    pub fn new(cx: &mut App) -> Self {
+        Self(cx.new(|_| Menu::default()))
+    }
+
+    /// Does `closed` when the menu closes, before the entry that was chosen
+    /// does what it stands for. The keyboard is back where it was by then.
+    pub fn on_close(self, closed: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) -> Self {
+        self.0
+            .update(cx, |menu, _| menu.closed = Some(Rc::new(closed)));
+        self
+    }
+
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.0.read(cx).is_open()
+    }
+
+    /// Opens it at the pointer. The press may go on to an entry, and nothing
+    /// else gets it.
+    pub fn open_by(
+        &self,
+        press: &MouseDownEvent,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.show(entries, Place::Pointer(press.position), true, window, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    /// Opens it for a row that is chosen, as the system does for the keyboard:
+    /// under the row, or above it where there is no room.
+    pub fn open_for_row(
+        &self,
+        row: Bounds<Pixels>,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.show(entries, Place::Row(row), false, window, cx);
+    }
+
+    /// Opens it under a control.
+    pub fn open_below(
+        &self,
+        control: Bounds<Pixels>,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.show(entries, Place::Below(control), false, window, cx);
+    }
+
+    /// Opens it with its corner at `at`.
+    pub fn open_at(
+        &self,
+        at: Point<Pixels>,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.show(entries, Place::Corner(at), false, window, cx);
+    }
+
+    fn show(
+        &self,
+        entries: Vec<Entry>,
+        place: Place,
+        pressed: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.is_open(cx) {
+            return;
+        }
+        let entries = Rc::new(entries);
+        self.0
+            .update(cx, |menu, _| menu.versions = vec![entries.clone()]);
+        show(&self.0, &entries, place, pressed, window, cx);
+    }
+
+    /// Shows other entries in the menu while it is open, for example those that
+    /// it was opened to wait for. macOS opens no menu that is empty, so one that
+    /// waits has a [`Entry::note`] until then.
+    pub fn set_entries(&self, entries: Vec<Entry>, cx: &mut App) {
+        let entries = Rc::new(entries);
+        let native = self.0.update(cx, |menu, cx| {
+            let old = menu.versions.last().cloned().unwrap_or_default();
+            match &mut menu.open {
+                None => return None,
+                Some(Open::Native) => {}
+                Some(Open::Drawn(open)) => open.lit = relit(&open.lit, &old, &entries),
+            }
+            menu.versions.push(entries.clone());
+            cx.notify();
+            matches!(menu.open, Some(Open::Native)).then_some(menu.versions.len() - 1)
+        });
+        if let Some(version) = native {
+            platform::menu::change(version, entries, cx);
+        }
+    }
+}
+
+impl RenderOnce for MenuHandle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let entries = self.0.read(cx).versions.last().cloned();
+        let menu = entries.and_then(|it| panel(&self.0, it, window, cx));
+        // It takes no room among the children of a view.
+        div().absolute().children(menu)
+    }
+}
+
 /// Opens a menu at the pointer when `content` gets a press of the right
-/// button.
+/// button. [`MenuHandle`] does more.
 pub fn context_menu(
     id: impl Into<SharedString>,
     content: Div,
@@ -1331,6 +1570,40 @@ mod tests {
         assert_eq!(next(&entries, None, false), Some(4));
         assert_eq!(next(&[Entry::separator()], None, true), None);
         assert_eq!(next(&[], None, false), None);
+    }
+
+    #[test]
+    fn the_lit_entries_stay_when_others_come() {
+        let action = |label: &'static str| Entry::new(label, |_, _| {});
+        let sub = |inner| Entry::submenu("sub", inner);
+        let old = [action("a"), sub(vec![action("b"), action("c")])];
+        let new = [
+            action("a"),
+            action("new"),
+            sub(vec![action("c")]),
+            action("a"),
+        ];
+        assert_eq!(relit(&[Some(0)], &old, &new), [Some(0)]);
+        assert_eq!(relit(&[Some(1), Some(1)], &old, &new), [Some(2), Some(0)]);
+        assert_eq!(relit(&[Some(1), Some(0)], &old, &new), [Some(2), None]);
+        assert_eq!(relit(&[Some(1), Some(0)], &old, &old[..1]), [None]);
+        assert_eq!(relit(&[None], &old, &new), [None]);
+    }
+
+    #[test]
+    fn a_menu_keeps_what_looks_the_same() {
+        let action = |label: &'static str| Entry::new(label, |_, _| {});
+        let old = [
+            action("a"),
+            Entry::submenu("s", vec![action("b")]),
+            action("c"),
+        ];
+        let mut new = old.clone();
+        assert_eq!(shared(&old, &new), 3);
+        new[1] = Entry::submenu("s", vec![action("b"), action("d")]);
+        assert_eq!(shared(&old, &new), 1);
+        new[0] = action("a").checked(true);
+        assert_eq!(shared(&old, &new), 0);
     }
 
     fn nested() -> [Entry; 3] {

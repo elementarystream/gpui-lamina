@@ -54,7 +54,7 @@ pub use group::{Group, Row};
 pub use header::{Header, HeaderButton, HeaderPanel, HeaderTitle};
 pub use icons::{Glyph, Icon, icon};
 pub use list::ListRow;
-pub use menu::{Entry, MenuButton};
+pub use menu::{Entry, MenuButton, MenuHandle};
 pub use message::{Floating, Message};
 pub use notice::Notice;
 pub use popover::Popover;

@@ -2,7 +2,7 @@
 //! press that goes on to an entry, and room beyond the edges of the window.
 
 use super::symbol;
-use crate::menu::{Entry, Kind, Place, split_shortcut};
+use crate::menu::{Entry, Kind, Place, shared, split_shortcut};
 use block2::RcBlock;
 use gpui_kit::{App, AssetSource, Bounds, Pixels, Point, Window};
 use objc2::rc::Retained;
@@ -16,7 +16,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Between a button and its menu, which begins a little before the button.
@@ -60,6 +60,18 @@ fn fill(
     let menu = NSMenu::new(mtm);
     // The items say themselves whether they can be chosen.
     menu.setAutoenablesItems(false);
+    add(&menu, entries, next, wire, assets, mtm);
+    menu
+}
+
+fn add(
+    menu: &NSMenu,
+    entries: &[Entry],
+    next: &mut isize,
+    wire: &dyn Fn(&NSMenuItem),
+    assets: &dyn AssetSource,
+    mtm: MainThreadMarker,
+) {
     for entry in entries {
         let number = *next;
         *next += 1;
@@ -90,7 +102,6 @@ fn fill(
         }
         menu.addItem(&item);
     }
-    menu
 }
 
 /// The icon, the second line and the shortcut of an entry.
@@ -214,20 +225,103 @@ impl Target {
     }
 }
 
-/// Shows a menu and gives `done` the number of the entry that was chosen, if
-/// any. Returns before the menu is open.
+/// The tags of the items count anew in each version of the entries, from here
+/// on.
+const VERSION: usize = 1 << 20;
+
+/// The menu that is open, and one that is about to open.
+struct Shown {
+    menu: Option<(Retained<NSMenu>, Retained<Target>)>,
+    version: usize,
+    entries: Rc<Vec<Entry>>,
+}
+
+thread_local! {
+    /// The system shows one at a time.
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+}
+
+fn wire(target: &Target) -> impl Fn(&NSMenuItem) {
+    move |item| {
+        // SAFETY: the target has the method, with an item as its argument, and
+        // lives longer than the menu.
+        unsafe {
+            item.setTarget(Some(target));
+            item.setAction(Some(sel!(choose:)));
+        }
+    }
+}
+
+/// Gives the menu that is open other entries. Those at the top that look the
+/// same stay as they are, and with them the one under the pointer.
+pub(crate) fn change(version: usize, entries: Rc<Vec<Entry>>, cx: &App) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // The system may call back while the menu changes.
+    let Some((menu, old)) = SHOWN.with_borrow_mut(|shown| {
+        let shown = shown.as_mut()?;
+        let old = std::mem::replace(&mut shown.entries, entries.clone());
+        shown.version = version;
+        Some((shown.menu.clone(), old))
+    }) else {
+        return;
+    };
+    // One that is not open yet begins with them.
+    let Some((menu, target)) = menu else {
+        return;
+    };
+    let same = shared(&old, &entries);
+    for index in (same..old.len()).rev() {
+        menu.removeItemAtIndex(index.cast_signed());
+    }
+    let assets = cx.asset_source().clone();
+    let mut next = (version * VERSION).cast_signed();
+    for (item, entry) in menu.itemArray().iter().zip(&entries[..same]) {
+        count(&item, entry, &mut next);
+    }
+    add(
+        &menu,
+        &entries[same..],
+        &mut next,
+        &wire(&target),
+        &*assets,
+        mtm,
+    );
+}
+
+/// Gives an item that stays the number of its entry, and those in its submenu.
+fn count(item: &NSMenuItem, entry: &Entry, next: &mut isize) {
+    item.setTag(*next);
+    *next += 1;
+    if let (Kind::Submenu(entries), Some(menu)) = (&entry.kind, item.submenu()) {
+        for (item, entry) in menu.itemArray().iter().zip(&**entries) {
+            count(&item, entry, next);
+        }
+    }
+}
+
+/// Shows a menu and gives `done` the entry that was chosen, if any: the version
+/// of the entries (see [`change`]) and its number. Returns before the menu is
+/// open.
 pub(crate) fn pop_up(
     entries: Rc<Vec<Entry>>,
     place: Place,
     window: &mut Window,
     cx: &mut App,
-    done: impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static,
+    done: impl FnOnce(Option<(usize, usize)>, &mut Window, &mut App) + 'static,
 ) {
     let assets = cx.asset_source().clone();
     let mut cx = window.to_async(cx);
     let view = view_of(window);
+    SHOWN.set(Some(Shown {
+        menu: None,
+        version: 0,
+        entries,
+    }));
     let work = Cell::new(Some(move || {
-        let chosen = view.and_then(|view| track(&entries, place, &view, &*assets));
+        let chosen = view.and_then(|view| track(place, &view, &*assets));
+        SHOWN.set(None);
         // The window may have closed in the meantime.
         let _ = cx.update(|window, cx| done(chosen, window, cx));
     }));
@@ -245,23 +339,20 @@ pub(crate) fn pop_up(
     unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
-fn track(
-    entries: &[Entry],
-    place: Place,
-    view: &NSView,
-    assets: &dyn AssetSource,
-) -> Option<usize> {
+fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize, usize)> {
     let mtm = MainThreadMarker::new()?;
     let target = Target::new(mtm);
-    let wire = |item: &NSMenuItem| {
-        // SAFETY: the target has the method, with an item as its argument, and
-        // lives longer than the menu.
-        unsafe {
-            item.setTarget(Some(&target));
-            item.setAction(Some(sel!(choose:)));
+    let shown = SHOWN.with_borrow(|it| it.as_ref().map(|it| (it.version, it.entries.clone())));
+    let (version, entries) = shown?;
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    let mut next = (version * VERSION).cast_signed();
+    add(&menu, &entries, &mut next, &wire(&target), assets, mtm);
+    SHOWN.with_borrow_mut(|it| {
+        if let Some(it) = it {
+            it.menu = Some((menu.clone(), target.clone()));
         }
-    };
-    let menu = build(entries, &wire, assets, mtm);
+    });
     let on_view = |x: f64, y: f64| {
         let y = match view.isFlipped() {
             true => y,
@@ -282,6 +373,10 @@ fn track(
             (None, on_view(x - BEFORE, top + ABOVE))
         }
         Place::Corner(Point { x, y }) => (None, on_view(points(x), points(y) + ABOVE)),
+        Place::Row(row) => {
+            let (x, _, _, bottom) = edges(row);
+            (None, on_view(x + 1., bottom - 1. + ABOVE))
+        }
         Place::Over(button) => {
             let (x, y, right, bottom) = edges(button);
             // It leaves the arrows of the button free.
@@ -294,7 +389,8 @@ fn track(
         }
     };
     menu.popUpMenuPositioningItem_atLocation_inView(item.as_deref(), at, Some(view));
-    target.ivars().take()
+    let chosen = target.ivars().take()?;
+    Some((chosen / VERSION, chosen % VERSION))
 }
 
 fn points(value: Pixels) -> f64 {
