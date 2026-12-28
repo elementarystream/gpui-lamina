@@ -883,7 +883,7 @@ impl Shown {
     }
 }
 
-fn on_screen(view: &NSView) -> Option<NSRect> {
+pub(super) fn on_screen(view: &NSView) -> Option<NSRect> {
     let bounds = view.convertRect_toView(view.bounds(), None);
     view.window().map(|it| it.convertRectToScreen(bounds))
 }

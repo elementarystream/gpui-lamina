@@ -732,3 +732,67 @@ fn a_panel_opens_under_what_stands_for_its_button(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// One sheet over another, each with the button that leaves it.
+struct Nested {
+    log: Vec<SharedString>,
+    open: usize,
+    focus: [FocusHandle; 2],
+}
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sheets = ["lower", "upper"].into_iter().zip(&self.focus);
+        let sheets = sheets.take(self.open).map(|(name, focus)| {
+            let press = cx.listener(move |this, _, window, cx| {
+                this.log.push(name.into());
+                let page = cx.entity();
+                sheet::leave(window, cx, move |_, cx| {
+                    page.update(cx, |it, cx| {
+                        it.open -= 1;
+                        cx.notify();
+                    });
+                });
+            });
+            let width = if name == "lower" { 600. } else { 200. };
+            let sheet = Sheet::plain(focus, name).width(width);
+            sheet.button(Button::new(name, name).on_click(press))
+        });
+        div().size_full().relative().children(sheets)
+    }
+}
+
+#[gpui_kit::test]
+fn a_sheet_goes_and_leaves_the_one_below(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(640.), px(480.)), |window, cx| {
+        let view = cx.new(|cx| Nested {
+            log: Vec::new(),
+            open: 2,
+            focus: [cx.focus_handle(), cx.focus_handle()],
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let page = page.unwrap();
+    for (name, log) in [
+        // Out of reach under the other.
+        ("lower", ""),
+        ("upper", "upper"),
+        ("lower", "upper lower"),
+    ] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(name, cx);
+            assert_eq!(page.read(cx).log.join(" "), log);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    page.read_with(cx, |it, _| assert_eq!(it.open, 0));
+}

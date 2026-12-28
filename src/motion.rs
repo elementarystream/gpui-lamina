@@ -272,6 +272,16 @@ impl Stage {
         self.goes.get().is_some()
     }
 
+    /// Notes that it goes, which only the first call does.
+    pub fn go(&self, window: &mut Window) -> bool {
+        if self.goes() {
+            return false;
+        }
+        self.goes.set(Some(Instant::now()));
+        window.refresh();
+        true
+    }
+
     /// Lets it go, and then does `then`. Only the first call does so.
     pub fn leave(
         &self,
@@ -280,11 +290,9 @@ impl Stage {
         cx: &mut App,
         then: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
-        if self.goes() {
+        if !self.go(window) {
             return;
         }
-        self.goes.set(Some(Instant::now()));
-        window.refresh();
         if cx.reduce_motion() {
             window.defer(cx, then);
             return;

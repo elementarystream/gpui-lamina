@@ -1,6 +1,6 @@
 //! Shows every control. `LAMINA_THEME=dark` shows them on a dark window, and
-//! `LAMINA_HEADER=drawn` and `LAMINA_MENU=drawn` show the header and the menus
-//! of the systems that have none.
+//! `LAMINA_HEADER=drawn`, `LAMINA_MENU=drawn` and `LAMINA_SHEET=drawn` show the
+//! header, the menus and the sheets of the systems that have none.
 
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{

@@ -1,6 +1,7 @@
 //! Alerts of the system (`NSAlert`), as sheets of their window.
 
 use super::menu::view_of;
+use super::sheet::topmost;
 use crate::alert::{Answer, Choice, Kind};
 use crate::theme::palette;
 use block2::RcBlock;
@@ -46,7 +47,7 @@ impl Drop for Shown {
 /// Does `work` from the main loop. AppKit tells the toolkit at once what
 /// becomes of its windows, and the toolkit cannot be entered twice, so nothing
 /// here may happen within one of its calls.
-fn later(work: impl FnOnce() + 'static) {
+pub(super) fn later(work: impl FnOnce() + 'static) {
     let work = Cell::new(Some(work));
     let block = RcBlock::new(move || {
         if let Some(work) = work.take() {
@@ -106,6 +107,8 @@ fn begin(alert: &NSAlert, view: &NSView, done: impl Fn(NSModalResponse) + 'stati
     let Some(window) = view.window() else {
         return;
     };
+    // Under a sheet it would wait until that is gone.
+    let window = topmost(window);
     alert.beginSheetModalForWindow_completionHandler(&window, Some(&RcBlock::new(done)));
 }
 

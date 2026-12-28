@@ -1,11 +1,14 @@
 //! Sheets: a form over a window, which waits under a veil. For a question or a
-//! message, there is [`crate::Alert`].
+//! message, there is [`crate::Alert`]. On a Mac it is a sheet of the system,
+//! with the contents that GPUI draws.
 
 use crate::baseline::Line;
 use crate::control::{self, Float, cancels};
-use crate::motion::{Kind, Stage};
+use crate::drawn::is_drawn;
+use crate::motion::{Kind, Look, Stage};
+use crate::platform;
 use crate::platform::header::Dim;
-use crate::popover::cover;
+use crate::popover::{Layer, cover};
 use crate::scroll;
 pub use crate::sign::Tone;
 use crate::theme::{palette, size, theme};
@@ -14,13 +17,18 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, Corners, Deferred, Div, FocusHandle, FontWeight, Global, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    AnyElement, App, Bounds, Corners, Deferred, Div, ElementId, FocusHandle, FontWeight, Global,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, WindowId, deferred, div, px, relative,
 };
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+
+/// Whether sheets are those of the system, where that has them.
+pub fn is_native() -> bool {
+    cfg!(target_os = "macos") && !is_drawn("LAMINA_SHEET")
+}
 
 type Action = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -62,7 +70,8 @@ pub struct Sheet {
 
 impl Sheet {
     /// `focus` keeps the keyboard in the sheet; the view gives it the focus
-    /// when the sheet opens.
+    /// when the sheet opens. Two sheets at once need one each; the later one is
+    /// above the other.
     pub fn new(
         focus: &FocusHandle,
         icon: impl Into<Glyph>,
@@ -233,14 +242,30 @@ impl Sheet {
 }
 
 impl RenderOnce for Sheet {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // There can be another sheet beside it, which lies above.
+        let id = ElementId::from(&self.focus);
+        let sheet = window.with_id(id.clone(), |window| self.shown(window, cx));
+        div().id(id).absolute().inset_0().child(sheet)
+    }
+}
+
+impl Sheet {
+    fn shown(mut self, window: &mut Window, cx: &mut App) -> AnyElement {
         let p = palette(cx);
         let header = self.header(window, cx);
         // Its size stays, as its contents have theirs.
         let stage = window.use_keyed_state("sheet-stage", cx, |_, _| Rc::new(Stage::default()));
         let stage = stage.read(cx).clone();
-        Shown::note(&stage, window, cx);
-        let (look, goes) = (stage.look(Kind::Sheet, window, cx), stage.goes());
+        let native = is_native().then(|| native(&self.title, &stage, window, cx));
+        let native = native.flatten();
+        let waits = Shown::note(&stage, native.as_ref(), window, cx);
+        let goes = stage.goes();
+        let is_covered = native.as_ref().is_some_and(|it| it.is_covered());
+        let look = match native {
+            Some(_) => Look::STILL,
+            None => stage.look(Kind::Sheet, window, cx),
+        };
         let (dismiss, submit) = (self.dismiss, self.submit);
         let submitted =
             window.use_keyed_state("sheet-return", cx, |_, _| Rc::new(Cell::new(false)));
@@ -294,15 +319,19 @@ impl RenderOnce for Sheet {
                 }
             })
             .w(px(self.width))
-            .max_w_full()
-            .max_h_full()
+            .map(|it| match native {
+                // It may be larger than its window, but not than the screen.
+                Some(_) => it.max_h(px((screen(window, cx) - 2. * MARGIN).max(200.))),
+                None => it.max_w_full().max_h_full(),
+            })
             .when_some(height, |it, height| it.h(px(height)))
             .flex()
             .flex_col()
-            .rounded(px(RADIUS))
-            .bg(p.bg_popover)
-            // Always there, so that its contents stay the same children.
-            .child(control::float_shadow(Float::Sheet, RADIUS, &p))
+            // The system draws its own frame.
+            .when(native.is_none(), |it| {
+                let it = it.rounded(px(RADIUS)).bg(p.bg_popover);
+                it.child(control::float_shadow(Float::Sheet, RADIUS, &p))
+            })
             .relative()
             .top(px(-look.up))
             .opacity(look.opacity)
@@ -331,33 +360,70 @@ impl RenderOnce for Sheet {
                             .children(self.buttons),
                     ),
             )
-            .child(control::float_rim(RADIUS, &p))
-            .when(goes, |it| it.child(cover()))
+            .when(native.is_none(), |it| {
+                it.child(control::float_rim(RADIUS, &p))
+            })
+            .when(goes || is_covered, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
-        veil(sheet, look.veil, &p, window, cx)
-    }
-}
-
-/// The sheets that are shown, each with its window.
-#[derive(Default)]
-struct Shown(Vec<(WindowId, Weak<Stage>)>);
-
-impl Global for Shown {}
-
-impl Shown {
-    fn note(stage: &Rc<Stage>, window: &Window, cx: &mut App) {
-        let id = window.window_handle().window_id();
-        let shown = &mut cx.default_global::<Self>().0;
-        if !shown.iter().any(|it| it.1.ptr_eq(&Rc::downgrade(stage))) {
-            shown.retain(|it| it.0 != id && it.1.strong_count() > 0);
-            shown.push((id, Rc::downgrade(stage)));
+        match native {
+            Some(native) => div()
+                .child(deferred(blind()).with_priority(1))
+                .child(over_window(sheet, &native, waits))
+                .into_any_element(),
+            None => veil(sheet, look.veil, &p, window, cx).into_any_element(),
         }
     }
 }
 
-/// Lets the sheet of the window go as that of the system does, and then does
-/// `then`, in which the view leaves the sheet out. One that is left out without
-/// this is gone at once. For the buttons of a sheet and [`Sheet::on_dismiss`].
+/// The sheets that are shown, each with its window. One is above those before
+/// it.
+#[derive(Default)]
+struct Shown(Vec<Open>);
+
+struct Open {
+    window: WindowId,
+    stage: Weak<Stage>,
+    native: Weak<platform::sheet::Shown>,
+}
+
+impl Global for Shown {}
+
+impl Shown {
+    /// Notes a sheet of this frame, and returns whether one below it is not
+    /// there yet.
+    fn note(
+        stage: &Rc<Stage>,
+        native: Option<&Rc<platform::sheet::Shown>>,
+        window: &Window,
+        cx: &mut App,
+    ) -> bool {
+        let id = window.window_handle().window_id();
+        let shown = &mut cx.default_global::<Self>().0;
+        let stage = Rc::downgrade(stage);
+        let native = native.map(Rc::downgrade).unwrap_or_default();
+        shown.retain(|it| it.stage.strong_count() > 0);
+        let place = shown.iter().position(|it| it.stage.ptr_eq(&stage));
+        let place = place.unwrap_or(shown.len());
+        let below = shown[..place].iter().filter(|it| it.window == id);
+        let waits = below
+            .filter_map(|it| it.native.upgrade())
+            .any(|it| !it.is_open());
+        match shown.get_mut(place) {
+            Some(open) => open.native = native,
+            None => shown.push(Open {
+                window: id,
+                stage,
+                native,
+            }),
+        }
+        waits
+    }
+}
+
+/// Lets the sheet of the window, or the upper one of several, go as that of the
+/// system does, and then does `then`, in which the view leaves the sheet out.
+/// One that GPUI draws is gone at once when it is left out without this. For
+/// the buttons of a sheet and [`Sheet::on_dismiss`].
 pub fn leave(
     window: &mut Window,
     cx: &mut App,
@@ -365,21 +431,68 @@ pub fn leave(
 ) {
     let id = window.window_handle().window_id();
     let shown = cx.try_global::<Shown>().and_then(|shown| {
-        let found = shown.0.iter().find(|it| it.0 == id)?;
-        found.1.upgrade()
+        let mut own = shown.0.iter().rev().filter(|it| it.window == id);
+        own.find_map(|it| Some((it.stage.upgrade()?, it.native.upgrade())))
     });
-    let Some(stage) = shown else {
+    let Some((stage, native)) = shown else {
         then(window, cx);
         return;
     };
     let left = Rc::downgrade(&stage);
-    stage.leave(Kind::Sheet, window, cx, move |window, cx| {
+    let then = move |window: &mut Window, cx: &mut App| {
         then(window, cx);
         // The view may show it again, or another one in its place.
         if let Some(stage) = left.upgrade() {
             stage.reset();
         }
-    });
+    };
+    match native {
+        // The system has a motion of its own.
+        Some(native) => {
+            if stage.go(window) {
+                native.end(then);
+            }
+        }
+        None => stage.leave(Kind::Sheet, window, cx, then),
+    }
+}
+
+/// The sheet of the system for this one.
+fn native(
+    title: &SharedString,
+    stage: &Stage,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Rc<platform::sheet::Shown>> {
+    let state = window.use_keyed_state("sheet-native", cx, |_, _| None);
+    let last: Option<Rc<platform::sheet::Shown>> = state.read(cx).clone();
+    let last = last.filter(|it| !it.is_over() || stage.goes());
+    let shown = last.or_else(|| platform::sheet::Shown::new(title, window, cx).map(Rc::new));
+    if let Some(shown) = &shown {
+        shown.dress(cx);
+    }
+    state.update(cx, |state, _| state.clone_from(&shown));
+    shown
+}
+
+/// How high the screen of the window is.
+fn screen(window: &Window, cx: &App) -> f32 {
+    let screen = window.display(cx).map(|it| it.visible_bounds());
+    screen.map_or(f32::MAX, |it| it.size.height.into())
+}
+
+/// The contents of a sheet of the system, above the window.
+fn over_window(sheet: impl IntoElement, native: &platform::sheet::Shown, waits: bool) -> Deferred {
+    let place = native.place();
+    let opacity = if native.is_ready() { 1. } else { 0. };
+    let layer = Layer {
+        child: div().opacity(opacity).child(sheet).into_any_element(),
+        place: Box::new(move |_, size, _, _| place(size).filter(|_| !waits).map(Into::into)),
+        painted: Box::new(native.painted()),
+        in_system_frame: true,
+        ..Layer::default()
+    };
+    deferred(layer).with_priority(1).beyond_window()
 }
 
 /// The body of a sheet, which scrolls when there is no room for it. A line parts
@@ -434,6 +547,17 @@ pub(crate) struct Covered {
     pub holes: Vec<(Bounds<Pixels>, Corners<Pixels>)>,
 }
 
+/// Keeps the pointer from what is under a sheet.
+fn blind() -> Stateful<Div> {
+    div()
+        .id("sheet-veil")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
 /// Lays a veil over the window and `sheet` in its middle. `strength` is how
 /// much of the veil is there.
 pub(crate) fn veil(
@@ -452,17 +576,11 @@ pub(crate) fn veil(
     });
     let covered = covered.unwrap_or_default();
     let cloth = || div().absolute().bg(p.scrim.opacity(strength));
-    let veil = div()
-        .id("sheet-veil")
-        .absolute()
-        .inset_0()
-        .occlude()
+    let veil = blind()
         .flex()
         .items_center()
         .justify_center()
         .p(px(MARGIN))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .child(cloth().top(covered.height).left_0().right_0().bottom_0())
         .children(covered.holes.into_iter().map(|(it, corners)| {
             let place = cloth().left(it.left()).top(it.top());
