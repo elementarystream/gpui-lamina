@@ -14,10 +14,11 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowId, deferred, div,
-    px, relative,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, ParentElement as _, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowId,
+    deferred, div, px, relative,
 };
+use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 type Action = Box<dyn Fn(&mut Window, &mut App)>;
@@ -144,8 +145,8 @@ impl Sheet {
         self
     }
 
-    /// What Return does, unless a button or another control has the keyboard.
-    /// That one is pressed then.
+    /// What Return does. As in a sheet of the system, it does so also while a
+    /// control has the keyboard, which Space presses.
     pub fn on_submit(mut self, submit: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.submit = Some(Box::new(submit));
         self
@@ -240,6 +241,10 @@ impl RenderOnce for Sheet {
         Shown::note(&stage, window, cx);
         let (look, goes) = (stage.look(Kind::Sheet, window, cx), stage.goes());
         let (dismiss, submit) = (self.dismiss, self.submit);
+        let submitted =
+            window.use_keyed_state("sheet-return", cx, |_, _| Rc::new(Cell::new(false)));
+        let submitted = submitted.read(cx).clone();
+        let released = submitted.clone();
         let (height, body) = match self.content {
             Some((height, content)) => (
                 Some(height),
@@ -268,15 +273,22 @@ impl RenderOnce for Sheet {
                     cx.stop_propagation();
                     return;
                 }
-                let action = match event.keystroke.key.as_str() {
+                let is_return = event.keystroke.key == "enter";
+                let action = match is_return {
                     _ if cancels(&event.keystroke) => &dismiss,
-                    // The control is pressed once the key comes up.
-                    "enter" if control::has_keyboard(window, cx) => return,
-                    "enter" => &submit,
+                    // Not that of a popover in the sheet.
+                    true if !window.default_prevented() => &submit,
                     _ => return,
                 };
                 if let Some(action) = action {
+                    submitted.set(is_return);
                     action(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            // A control is pressed once the key comes up.
+            .capture_key_up(move |event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "enter" && released.take() {
                     cx.stop_propagation();
                 }
             })

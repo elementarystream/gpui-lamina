@@ -77,7 +77,9 @@ pub(super) fn follow(
         }
         None => {
             if let Some(before) = before {
-                window.defer(cx, move |window, cx| window.focus(&before, cx));
+                window.defer(cx, move |window, cx| {
+                    control::give_back(&before, window, cx)
+                });
             }
         }
     }
@@ -141,7 +143,7 @@ pub(super) fn go_gently(panel: &mut HeaderPanel, state: &Entity<State>, cx: &App
             if let Some(before) = &before
                 && focus.contains_focused(window, cx)
             {
-                window.focus(before, cx);
+                control::give_back(before, window, cx);
             }
         }
     };

@@ -634,7 +634,8 @@ fn fixed_text(
         .child(text)
 }
 
-/// Selects the text of a field when the keyboard comes to it, as AppKit does.
+/// Selects the text of a field when the keyboard comes to it, as AppKit does,
+/// but not when it comes back from a menu or a panel.
 pub(crate) fn select_on_entry(
     input: &Entity<InputState>,
     focused: bool,
@@ -644,7 +645,8 @@ pub(crate) fn select_on_entry(
     let key = ("entry", input.entity_id());
     let had = window.use_keyed_state(key, cx, |_, _| Rc::new(Cell::new(false)));
     let had = had.read(cx).replace(focused);
-    if focused && !had && window.last_input_was_keyboard() {
+    let is_back = focused && !had && control::is_back(&input.focus_handle(cx), cx);
+    if focused && !had && !is_back && window.last_input_was_keyboard() {
         let input = input.clone();
         window.defer(cx, move |window, cx| {
             input.update(cx, |it, cx| it.select_all(window, cx));

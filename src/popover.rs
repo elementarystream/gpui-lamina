@@ -171,6 +171,9 @@ impl RenderOnce for Popover {
                 if control::cancels(&event.keystroke) {
                     escape(window, cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "enter" {
+                    // A sheet that it is in leaves this one to the panel.
+                    window.prevent_default();
                 }
             })
             .children(self.children)

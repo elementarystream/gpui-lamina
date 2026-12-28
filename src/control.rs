@@ -108,9 +108,6 @@ pub fn focus(
     let handle = window.use_keyed_state((id.into(), "focus"), cx, |_, cx| cx.focus_handle());
     let handle = handle.read(cx).clone().tab_index(0);
     let handle = handle.tab_stop(enabled && TabStops::all(cx));
-    if handle.is_focused(window) && !has_keyboard(window, cx) {
-        cx.set_global(Focused(Some(handle.downgrade())));
-    }
     let shown = enabled
         && handle.is_focused(window)
         && window.last_input_was_keyboard()
@@ -118,17 +115,25 @@ pub fn focus(
     (handle, shown)
 }
 
-/// The control that got the keyboard last.
-#[derive(Default)]
-struct Focused(Option<WeakFocusHandle>);
+/// What got the keyboard back from what was open over it.
+struct Back(WeakFocusHandle);
 
-impl Global for Focused {}
+impl Global for Back {}
 
-/// Whether one of the controls here has the keyboard, and not a text field or a
-/// view of the app. It takes Return for itself.
-pub(crate) fn has_keyboard(window: &Window, cx: &App) -> bool {
-    let control = cx.try_global::<Focused>().and_then(|it| it.0.clone());
-    control.is_some_and(|it| window.focused(cx).is_some_and(|focus| it == focus))
+/// Gives the keyboard back to what had it before a menu or a panel. A text
+/// field keeps its selection then.
+pub(crate) fn give_back(to: &FocusHandle, window: &mut Window, cx: &mut App) {
+    cx.set_global(Back(to.downgrade()));
+    window.focus(to, cx);
+}
+
+/// Whether `focus` got the keyboard from [`give_back`]. Tells it once.
+pub(crate) fn is_back(focus: &FocusHandle, cx: &mut App) -> bool {
+    let is_it = cx.try_global::<Back>().is_some_and(|it| it.0 == *focus);
+    if is_it {
+        cx.remove_global::<Back>();
+    }
+    is_it
 }
 
 /// The capsule round an item or a group of items in a toolbar. In a window that

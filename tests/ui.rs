@@ -4,23 +4,27 @@
 
 use gpui_kit::base::Root;
 use gpui_kit::component::input::InputState;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, TestAppContext,
-    Window, WindowHandle, div, point, px, size,
+    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, SharedString, Styled as _,
+    TestAppContext, Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
-    Alert, Button, Checkbox, Header, HeaderButton, HeaderPanel, HeaderTab, Icon, IconButton,
-    LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented, Sheet, Slider, Spinner,
-    Stepper, Switch, TabStops, TextField, set_tab_stops, sheet, tabs_to_all,
+    Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab,
+    HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented,
+    Sheet, Slider, Spinner, Stepper, Switch, TabStops, TextField, set_tab_stops, sheet,
+    tabs_to_all,
 };
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Floats {
     Sheet,
+    SheetWithPopover,
     Alert,
     Popover,
 }
@@ -29,6 +33,8 @@ struct Page {
     log: Vec<SharedString>,
     chosen: usize,
     floats: Option<Floats>,
+    /// Whether the switch is disabled.
+    is_off: bool,
     first: Entity<InputState>,
     second: Entity<InputState>,
     focus: FocusHandle,
@@ -44,6 +50,7 @@ impl Page {
             log: Vec::new(),
             chosen: 0,
             floats: None,
+            is_off: false,
             first: input("/a/long/path"),
             second: input("4"),
             focus: cx.focus_handle(),
@@ -83,6 +90,10 @@ impl Render for Page {
         });
         let leave = Rc::new(move |window: &mut Window, cx: &mut App| leave((), window, cx));
         let (gone, away) = (leave.clone(), leave.clone());
+        let inner =
+            cx.processor(|this: &mut Self, on: bool, _, cx| this.say(format!("inner {on}"), cx));
+        let inner = Checkbox::new("inner", "Inner", false).on_change(inner);
+        let within = say("within");
         let page = div()
             .flex()
             .flex_col()
@@ -96,14 +107,17 @@ impl Render for Page {
                     this.say(format!("check {on}"), cx)
                 }),
             ))
-            .child(Switch::new(
-                "switch",
-                "Switch",
-                true,
-                cx.processor(|this: &mut Self, on: bool, _, cx| {
-                    this.say(format!("switch {on}"), cx)
-                }),
-            ))
+            .child(
+                Switch::new(
+                    "switch",
+                    "Switch",
+                    true,
+                    cx.processor(|this: &mut Self, on: bool, _, cx| {
+                        this.say(format!("switch {on}"), cx)
+                    }),
+                )
+                .disabled(self.is_off),
+            )
             .child(Slider::new("slider", "Level", 0.5, |_, _, _| {}))
             .child(
                 RadioGroup::new("radio", "How many", self.chosen, choices(), choose()).columns(2),
@@ -136,7 +150,13 @@ impl Render for Page {
             .child(page)
             .children(self.floats.map(|it| {
                 match it {
-                    Floats::Sheet => Sheet::plain(&self.focus, "Copy")
+                    Floats::Sheet | Floats::SheetWithPopover => Sheet::plain(&self.focus, "Copy")
+                        .body(inner)
+                        .when(it == Floats::SheetWithPopover, |sheet| {
+                            let within = Button::new("within", "Within").on_click(within);
+                            let panel = Popover::new("inside", 200., |_, _| {}).child(within);
+                            sheet.body(div().id("around").child(panel))
+                        })
                         .on_submit(move |window, cx| submit((), window, cx))
                         .button(
                             Button::new("cancel", "Cancel").on_click(move |_, window, cx| {
@@ -329,7 +349,7 @@ fn tab_stops_where_the_app_wants_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn return_in_a_sheet_does_one_thing(cx: &mut TestAppContext) {
+fn return_in_a_sheet_submits_it(cx: &mut TestAppContext) {
     let (window, page) = open(cx);
     cx.update_window(window.into(), |_, window, cx| {
         page.update(cx, |it, cx| {
@@ -340,15 +360,115 @@ fn return_in_a_sheet_does_one_thing(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.press("enter", cx);
         assert_eq!(page.read(cx).log.join(" "), "submit");
+        // Also after a press on a control, and with the keyboard on a button.
+        window.click("inner", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(page.read(cx).log.join(" "), "submit inner true submit");
+        window.press("space", cx);
+        assert_eq!(page.read(cx).log.len(), 4);
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(window.find("cancel").focused(), Some(true));
         page.update(cx, |it, _| it.log.clear());
         window.press("enter", cx);
+        assert_eq!(page.read(cx).log.join(" "), "submit");
+        window.press("space", cx);
     })
     .unwrap();
     cx.update_window(window.into(), |_, _, cx| {
-        assert_eq!(page.read(cx).log.join(" "), "left");
+        assert_eq!(page.read(cx).log.join(" "), "submit left");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn return_in_a_popover_is_not_for_the_sheet(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |it, cx| {
+            it.floats = Some(Floats::SheetWithPopover);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("within", cx);
+        window.render_frame(cx);
+        page.update(cx, |it, _| it.log.clear());
+        window.press("enter", cx);
+        assert_eq!(page.read(cx).log.join(" "), "within");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_field_keeps_its_selection_under_a_menu(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    let selected = |cx: &App| page.read(cx).first.read(cx).selected_range();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let field = page.read(cx).first.clone();
+        field.update(cx, |it, cx| it.focus(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(selected(cx).is_empty());
+        window.click("popup", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        let field = page.read(cx).first.clone();
+        assert!(field.read(cx).focus_handle(cx).is_focused(window));
+        assert!(selected(cx).is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_switch_that_goes_off_is_let_go(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("switch").bounds();
+        let at = |x: f32| bounds.origin + point(px(x), bounds.size.height / 2.);
+        let down = MouseDownEvent {
+            position: at(36.),
+            click_count: 1,
+            ..Default::default()
+        };
+        let moved = MouseMoveEvent {
+            position: at(5.),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: at(5.),
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+        page.update(cx, |it, cx| {
+            it.is_off = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        page.update(cx, |it, cx| {
+            it.is_off = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("button", cx);
+        assert_eq!(page.read(cx).log.join(" "), "button");
     })
     .unwrap();
 }
@@ -459,6 +579,156 @@ fn a_header_button_works_over_a_sheet(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("header-tabs").label(), Some("Pages"));
         assert!(window.find("header-tab-general").visible());
+    })
+    .unwrap();
+}
+
+/// A header in a window that has no room for all of it.
+struct Narrow {
+    /// The groups, each with how many buttons it has.
+    groups: Vec<(&'static str, usize)>,
+    search: Option<Entity<InputState>>,
+    is_centered: bool,
+    /// The button whose panel is open.
+    open: Option<&'static str>,
+}
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let title = HeaderTitle::new("A name", "What it does").menu(vec![Entry::note("Note")]);
+        let mut header = Header::new("header").title(match self.is_centered {
+            true => title.centered(),
+            false => title,
+        });
+        for (name, count) in &self.groups {
+            header = header.group((0..*count).map(|number| {
+                let id = format!("{name}-{number}");
+                let is_open = self.open == Some(name) && number == 0;
+                let panel = is_open.then(|| HeaderPanel::new(150., "Inside", |_, _| {}));
+                HeaderButton::new(id, Icon::Plus, *name).panel(panel)
+            }));
+        }
+        if let Some(search) = &self.search {
+            header = header.search(HeaderSearch::new(search, "Search"));
+        }
+        div().size_full().child(header)
+    }
+}
+
+fn narrow(
+    cx: &mut TestAppContext,
+    width: f32,
+    groups: &[(&'static str, usize)],
+    (has_search, is_centered): (bool, bool),
+) -> (WindowHandle<Root>, Entity<Narrow>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(width), px(300.)), |window, cx| {
+        let search = has_search.then(|| cx.new(|cx| InputState::new(window, cx)));
+        let view = cx.new(|_| Narrow {
+            groups: groups.to_vec(),
+            search,
+            is_centered,
+            open: None,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+/// Until the header knows how wide its parts are.
+fn settle(window: &mut Window, cx: &mut App) {
+    for _ in 0..4 {
+        window.refresh();
+        window.render_frame(cx);
+    }
+}
+
+/// Opens headers of many widths, `kind` as for [`narrow`].
+fn sweep(cx: &mut TestAppContext, kind: (bool, bool)) {
+    for number in 0..100_u8 {
+        let width = 250. + 7. * f32::from(number);
+        let (window, _) = narrow(cx, width, &[("one", 3), ("two", 1)], kind);
+        cx.update_window(window.into(), |_, window, cx| {
+            settle(window, cx);
+            let more = window.try_find("header-more");
+            for id in ["one-2", "two-0", "header-title"] {
+                let it = window.try_find(id);
+                assert!(it.is_some() || more.is_some(), "{id} at {width}");
+            }
+            for id in [
+                "one-2",
+                "two-0",
+                "header-title",
+                "header-more",
+                "header-search",
+            ] {
+                if let Some(it) = window.try_find(id) {
+                    let right = it.bounds().right();
+                    assert!(right <= px(width - 7.), "{id} to {right} at {width}");
+                }
+            }
+            window.remove_window();
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn a_header_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    sweep(cx, (false, false));
+}
+
+#[gpui_kit::test]
+fn a_header_with_a_search_field_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    sweep(cx, (true, false));
+}
+
+#[gpui_kit::test]
+fn a_header_with_a_title_in_the_middle_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    sweep(cx, (true, true));
+}
+
+#[gpui_kit::test]
+fn a_group_comes_back_once_it_has_room(cx: &mut TestAppContext) {
+    let (window, page) = narrow(cx, 420., &[("wide", 9), ("small", 1)], (false, false));
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        assert!(window.try_find("small-0").is_none());
+        for groups in [vec![("small", 1)], vec![("wide", 2)]] {
+            let id = format!("{}-0", groups[0].0);
+            page.update(cx, |it, cx| {
+                it.groups = groups;
+                cx.notify();
+            });
+            settle(window, cx);
+            assert!(window.try_find(SharedString::from(id)).is_some());
+            assert!(window.try_find("header-more").is_none());
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_panel_opens_under_what_stands_for_its_button(cx: &mut TestAppContext) {
+    let (window, page) = narrow(cx, 600., &[("one", 3), ("two", 14)], (false, false));
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        assert!(window.try_find("two-0").is_none());
+        page.update(cx, |it, cx| {
+            it.open = Some("two");
+            cx.notify();
+        });
+        settle(window, cx);
+        let (panel, more) = (window.find("panel"), window.find("header-more"));
+        let (panel, more) = (panel.bounds(), more.bounds());
+        assert!(panel.top() > more.bottom());
+        assert!(panel.left() < more.center().x && more.center().x < panel.right());
     })
     .unwrap();
 }

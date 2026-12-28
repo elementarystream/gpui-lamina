@@ -495,7 +495,7 @@ fn close(state: &State, how: Option<(&Rc<Vec<Entry>>, bool)>, window: &mut Windo
         before
     });
     if let Some(before) = before {
-        window.focus(&before, cx);
+        control::give_back(&before, window, cx);
     }
     if let Some(closed) = closed {
         closed(window, cx);
