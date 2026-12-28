@@ -166,15 +166,21 @@ impl RenderOnce for SearchField {
             false => (p.bg_field.blend(p.overlay(0.46, 0.6)), p.bg_field),
         };
         let ink = match (self.disabled, shape.in_bar && !focused) {
-            (true, _) => p.text_disabled,
+            // The toolkit halves it.
+            (true, _) => p.text_disabled.alpha(2. * p.text_disabled.a),
             // As in a toolbar of the system while the keyboard is elsewhere.
             (false, true) => quiet,
             (false, false) => p.control_text,
         };
-        let glass = Glyph::from(Icon::Search).symbol("magnifyingglass");
+        let glass = Glyph::from(Icon::Search);
         let (input, name) = (self.input.clone(), words(cx).clear);
         let has_text = !self.input.read(cx).value().is_empty();
-        let clear = (has_text && !self.disabled).then(|| {
+        let can_clear = !self.disabled;
+        let signs = match self.disabled {
+            true => quiet.opacity(0.5),
+            false => quiet,
+        };
+        let clear = has_text.then(|| {
             div()
                 .id(("clear", self.input.entity_id()))
                 .test_support()
@@ -189,24 +195,29 @@ impl RenderOnce for SearchField {
                 .items_center()
                 .justify_center()
                 .cursor_default()
-                .child(clear_sign(shape.clear, spot, quiet, ground, window))
-                // The keyboard stays in the field.
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    input.update(cx, |input, cx| {
-                        // As typed, so the app hears of it.
-                        input.replace_all("", window, cx);
-                        input.focus(window, cx);
-                    });
+                .child(clear_sign(shape.clear, spot, signs, ground, window))
+                .when(can_clear, |it| {
+                    it
+                        // The keyboard stays in the field.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            input.update(cx, |input, cx| {
+                                // As typed, so the app hears of it.
+                                input.replace_all("", window, cx);
+                                input.focus(window, cx);
+                            });
+                        })
                 })
         });
         let after = match clear.is_some() {
             true => shape.beside + shape.clear + 2.,
             false => shape.beside,
         };
+        let room = shape.begins + after;
+        let tight = self.width.map_or(1., |it| (it / room).min(1.));
         let text = Input::new(&self.input)
             .appearance(false)
             .text_size(px(shape.text))
@@ -224,8 +235,9 @@ impl RenderOnce for SearchField {
             .h(px(shape.height))
             .flex()
             .items_center()
-            .pl(px(shape.begins))
-            .pr(px(after))
+            // Also narrower than this room while it opens or closes in a bar.
+            .pl(px(shape.begins * tight))
+            .pr(px(after * tight))
             .map(|it| match self.width {
                 Some(width) => it.w(px(width)).flex_none(),
                 None => it.w_full(),
@@ -239,7 +251,7 @@ impl RenderOnce for SearchField {
                     .flex()
                     .items_center()
                     .opacity(self.opacity)
-                    .child(icons::mark(glass, spot, quiet, window).element),
+                    .child(icons::mark(glass, spot, signs, window).element),
             )
             .child(div().flex_1().min_w_0().opacity(self.opacity).child(text))
             .children(clear)

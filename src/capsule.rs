@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Window, black, div, px, rgb, white,
 };
 use std::rc::Rc;
 
@@ -117,13 +117,14 @@ impl Face {
             .rounded(px(BUTTON / 2. - inset))
             .when(is_open, |it| it.bg(held(p)))
             .when(is_on, |it| it.bg(on.fill))
-            // While it is held down, it looks as after the click.
             .when(self.pressed.is_some() && !self.disabled, |it| {
-                let fill = if is_on { held(p) } else { on.pressed };
-                let it = it.when(!is_on, |it| {
-                    it.group_hover(name.clone(), |style| style.bg(p.hover))
-                });
-                it.group_active(name.clone(), move |style| style.bg(fill))
+                let (rest, fill) = match is_on {
+                    true => (on.fill, held_accent(on.fill, p)),
+                    false => (p.hover, held(p)),
+                };
+                // Without a style for the pointer it would not hear of a press.
+                it.group_hover(name.clone(), move |style| style.bg(rest))
+                    .group_active(name.clone(), move |style| style.bg(fill))
             })
             .when(!is_open && !self.disabled && self.pressed.is_none(), |it| {
                 let it = it.group_hover(name.clone(), |style| style.bg(p.hover));
@@ -138,7 +139,6 @@ impl Face {
             _ if is_on && window.is_window_active() => on.ink,
             _ => plain,
         };
-        let held_color = if is_on { plain } else { on.ink };
         let has_icon = self.icon.is_some() || self.ring.is_some();
         let (icon, lack) = match (self.ring, self.icon) {
             (Some(ring), _) => {
@@ -146,15 +146,9 @@ impl Face {
                 (Some(ring), RING_GAP)
             }
             (None, Some(icon)) => {
-                let turns = self.pressed.is_some() && !self.disabled;
-                let held_icon =
-                    turns.then(|| icons::mark(icon.clone(), Spot::Bar, held_color, window));
                 let icon = icons::mark(icon, Spot::Bar, color, window);
                 let lack = icon.lack();
-                match held_icon {
-                    Some(held) => (Some(two_faced(icon.element, held.element, &name)), lack),
-                    None => (Some(icon.element), lack),
-                }
+                (Some(icon.element), lack)
             }
             (None, None) => (None, 0.),
         };
@@ -216,25 +210,6 @@ impl Face {
     }
 }
 
-/// An icon that has another colour while the button is held down.
-fn two_faced(icon: AnyElement, held: AnyElement, group: &SharedString) -> AnyElement {
-    let shown = div()
-        .id("up")
-        .group_active(group.clone(), |style| style.invisible());
-    let other = div()
-        .id("down")
-        .absolute()
-        .top_0()
-        .left_0()
-        .invisible()
-        .group_active(group.clone(), |style| style.visible());
-    div()
-        .relative()
-        .child(shown.child(icon))
-        .child(other.child(held))
-        .into_any_element()
-}
-
 /// A round sign at the corner of a button.
 fn corner(p: &Palette) -> Div {
     div()
@@ -262,6 +237,14 @@ fn badge(count: usize, p: &Palette) -> Div {
 /// The fill of a button while its menu is open or while it is held down.
 pub(crate) fn held(p: &Palette) -> Hsla {
     p.overlay(0.069, 0.118)
+}
+
+/// The fill of a toggle that is on while it is held down.
+fn held_accent(fill: Hsla, p: &Palette) -> Hsla {
+    match p.is_dark() {
+        true => fill.blend(white().opacity(0.2)),
+        false => fill.blend(black().opacity(0.17)),
+    }
 }
 
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

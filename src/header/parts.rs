@@ -3,7 +3,8 @@
 use super::{Act, Header};
 use crate::Glyph;
 use gpui_kit::component::input::InputState;
-use gpui_kit::{App, Entity, FocusHandle, Focusable as _, SharedString, Window};
+use gpui_kit::{App, Entity, EntityId, Focusable as _, SharedString, WeakFocusHandle, Window};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The field at the end of a header for what to look for, over the state of the
@@ -14,7 +15,9 @@ use std::rc::Rc;
 /// for example for ⌘F. While the header of the system has the field, the text
 /// is edited by the system, and [`HeaderSearch::is_active`] tells of the
 /// keyboard. Where the window is too narrow, a button stands for the field
-/// until it has the keyboard or a text.
+/// until it has the keyboard. The system also keeps the button when the app
+/// gives the field a text, so an app that filters by itself in a narrow window
+/// tells of that elsewhere, too.
 pub struct HeaderSearch {
     pub(crate) input: Entity<InputState>,
     pub(crate) label: SharedString,
@@ -37,15 +40,15 @@ impl HeaderSearch {
         input.focus_handle(cx).is_focused(window)
             || cx
                 .try_global::<Active>()
-                .and_then(|it| it.0.as_ref())
-                .is_some_and(|(id, focus)| *id == input.entity_id() && focus.is_focused(window))
+                .and_then(|it| it.0.get(&input.entity_id())?.upgrade())
+                .is_some_and(|focus| focus.is_focused(window))
     }
 }
 
-/// The editor whose field of the system has the keyboard, and the focus that
-/// stands for it in the toolkit.
+/// The editors whose fields of the system had the keyboard, each with the focus
+/// that stands for it in the toolkit. Each window can have one.
 #[derive(Default)]
-pub(crate) struct Active(pub Option<(gpui_kit::EntityId, FocusHandle)>);
+pub(crate) struct Active(pub HashMap<EntityId, WeakFocusHandle>);
 
 impl gpui_kit::Global for Active {}
 

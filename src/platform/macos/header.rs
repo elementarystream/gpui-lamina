@@ -16,7 +16,7 @@ use crate::progress;
 use block2::RcBlock;
 use gpui_kit::component::input::{self, InputEvent, InputState};
 use gpui_kit::{
-    App, AssetSource, AsyncWindowContext, Context, Div, FocusHandle, Focusable as _, Hsla,
+    App, AssetSource, AsyncWindowContext, Context, Div, Entity, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, Keystroke, Pixels, SharedString, Size, Styled as _, WeakFocusHandle,
     Window, div, point, px,
 };
@@ -128,8 +128,14 @@ fn color(color: Hsla) -> Retained<NSColor> {
     )
 }
 
-/// The name over the state, with the dot of the state.
-fn title_text(title: &HeaderTitle) -> Retained<NSAttributedString> {
+/// The name over the state, with the dot of the state. The system fades a label
+/// in a window that is not active, but not the text of a button; `faded` is for
+/// that one.
+fn title_text(title: &HeaderTitle, faded: bool) -> Retained<NSAttributedString> {
+    let (ink, quiet) = match faded {
+        true => (NSColor::tertiaryLabelColor(), NSColor::tertiaryLabelColor()),
+        false => (NSColor::labelColor(), NSColor::secondaryLabelColor()),
+    };
     let text = NSMutableAttributedString::new();
     let add = |part: &str, font: &NSFont, color: &NSColor| {
         let style = NSMutableParagraphStyle::new();
@@ -159,19 +165,26 @@ fn title_text(title: &HeaderTitle) -> Retained<NSAttributedString> {
     let semibold = unsafe { NSFontWeightSemibold };
     let name = NSFont::systemFontOfSize_weight(13., semibold);
     let small = NSFont::systemFontOfSize(11.);
-    add(&title.name, &name, &NSColor::labelColor());
+    add(&title.name, &name, &ink);
     if !title.status.is_empty() {
-        add("\n", &small, &NSColor::labelColor());
+        add("\n", &small, &ink);
         if let Some(dot) = title.dot {
             add(
                 if title.hollow { "○ " } else { "● " },
                 &NSFont::systemFontOfSize(8.),
-                &color(dot),
+                &color(if faded { dot.opacity(0.5) } else { dot }),
             );
         }
-        add(&title.status, &small, &NSColor::secondaryLabelColor());
+        add(&title.status, &small, &quiet);
     }
     text.into_super()
+}
+
+fn arrow_color(faded: bool) -> Retained<NSColor> {
+    match faded {
+        true => NSColor::tertiaryLabelColor(),
+        false => NSColor::secondaryLabelColor(),
+    }
 }
 
 struct Links {
@@ -199,6 +212,15 @@ define_class!(
         fn press_view(&self, button: &NSButton) {
             if let (Some(inner), Some(name)) = (self.inner(), button.identifier()) {
                 inner.press(&name_of(&name));
+            }
+        }
+
+        #[unsafe(method(pressEntry:))]
+        fn press_entry(&self, item: &NSMenuItem) {
+            let name = item.representedObject();
+            let name = name.and_then(|it| it.downcast::<NSString>().ok());
+            if let (Some(inner), Some(name)) = (self.inner(), name) {
+                inner.press(&name.to_string().into());
             }
         }
 
@@ -437,6 +459,24 @@ impl Delegate {
         view
     }
 
+    /// What stands for an item with a view of its own in the `»` menu of a
+    /// narrow toolbar. The entry that the system makes for one would send the
+    /// action of the view with itself in place of the view.
+    fn entry(&self, name: &str, label: &NSString, disabled: bool) -> Retained<NSMenuItem> {
+        let entry = NSMenuItem::new(self.mtm());
+        entry.setTitle(label);
+        entry.setEnabled(!disabled);
+        if !disabled {
+            // SAFETY: as for the items; `pressEntry:` expects a string.
+            unsafe {
+                entry.setRepresentedObject(Some(&NSString::from_str(name)));
+                entry.setTarget(Some(self));
+                entry.setAction(Some(sel!(pressEntry:)));
+            }
+        }
+        entry
+    }
+
     fn dress_tab(&self, item: &NSToolbarItem, tab: &HeaderTab, disabled: bool) {
         let assets = self.inner().map(|it| it.assets.clone());
         let image = assets.and_then(|it| symbol::of_tab(&tab.icon, &tab.label, &*it));
@@ -508,6 +548,13 @@ impl Delegate {
         if let Some(view) = &view {
             Self::dress_view(view, button, button.room.as_deref(), shown.as_deref());
             view.setEnabled(!disabled && !button.disabled);
+            let entry = self.entry(&button.id, &label, disabled || button.disabled);
+            entry.setImage(shown.as_deref());
+            entry.setState(match button.pressed {
+                Some(true) => NSControlStateValueOn,
+                _ => NSControlStateValueOff,
+            });
+            item.setMenuFormRepresentation(Some(&entry));
         }
         item.setImage(shown.as_deref());
         item.setLabel(&label);
@@ -533,7 +580,8 @@ impl Delegate {
 
     fn dress_title(&self, item: &NSToolbarItem, title: &HeaderTitle, disabled: bool) {
         let mtm = self.mtm();
-        let text = title_text(title);
+        let is_away = self.inner().is_some_and(|it| !it.window.isMainWindow());
+        let text = title_text(title, is_away && !title.opens.is_none());
         let label = NSString::from_str(&title.name);
         item.setLabel(&label);
         let view: Retained<NSView> = if title.opens.is_none() {
@@ -557,13 +605,23 @@ impl Delegate {
                     .and_then(|it| it.imageWithSymbolConfiguration(&small))
                     .as_deref(),
             );
-            button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            button.setContentTintColor(Some(&arrow_color(is_away)));
             button.setImagePosition(NSCellImagePosition::ImageTrailing);
             // SAFETY: as for the other items.
             unsafe {
                 button.setTarget(Some(self));
                 button.setAction(Some(sel!(pressTitle:)));
             }
+            let entry = match (&title.opens.menu, disabled) {
+                (Some(entries), false) => {
+                    let entry = NSMenuItem::new(mtm);
+                    entry.setTitle(&label);
+                    entry.setSubmenu(Some(&self.menu(TITLE, entries)));
+                    entry
+                }
+                _ => self.entry(TITLE, &label, disabled),
+            };
+            item.setMenuFormRepresentation(Some(&entry));
             button.into_super().into_super()
         };
         view.widthAnchor()
@@ -687,6 +745,8 @@ struct Inner {
     left: RefCell<Option<SharedString>>,
     height: Cell<Pixels>,
     is_waiting: Cell<bool>,
+    /// Whether the window was active when the title was last drawn.
+    was_active: Cell<bool>,
     search: Search,
 }
 
@@ -696,6 +756,8 @@ struct Search {
     /// Has the keyboard in the toolkit while the field has that of the window.
     /// The editor itself would take keys that are for the field.
     focus: FocusHandle,
+    /// The editor of the field that the toolbar shows.
+    input: RefCell<Option<Entity<InputState>>>,
     /// What had the keyboard before.
     before: RefCell<Option<WeakFocusHandle>>,
     /// The text that both have.
@@ -740,8 +802,10 @@ impl Bar {
             left: RefCell::default(),
             height: Cell::new(px(HEIGHT)),
             is_waiting: Cell::default(),
+            was_active: Cell::default(),
             search: Search {
                 focus: cx.focus_handle(),
+                input: RefCell::default(),
                 before: RefCell::default(),
                 text: RefCell::default(),
                 is_active: Cell::default(),
@@ -959,6 +1023,12 @@ impl Inner {
                 self.window.setTitle(&name);
             }
         }
+        let is_active = self.window.isMainWindow();
+        if self.was_active.replace(is_active) != is_active
+            && let Some(title) = wanted.title.as_ref().filter(|it| !it.opens.is_none())
+        {
+            self.fade_title(title, !is_active);
+        }
         for item in self.toolbar.items() {
             let identifier = item.itemIdentifier().to_string();
             let Some(name) = identifier.strip_prefix(TOGGLE) else {
@@ -978,6 +1048,18 @@ impl Inner {
         }
     }
 
+    fn fade_title(&self, title: &HeaderTitle, faded: bool) {
+        let items = self.toolbar.items();
+        let item = items
+            .iter()
+            .find(|it| it.itemIdentifier().to_string() == TITLE);
+        let view = item.and_then(|it| it.view()?.downcast::<NSButton>().ok());
+        if let Some(view) = view {
+            view.setAttributedTitle(&title_text(title, faded));
+            view.setContentTintColor(Some(&arrow_color(faded)));
+        }
+    }
+
     fn search_item(&self) -> Option<Retained<NSSearchToolbarItem>> {
         self.toolbar
             .items()
@@ -988,8 +1070,9 @@ impl Inner {
     /// Gives the field the text and the keyboard that the app gave its editor.
     fn sync_search(self: &Rc<Self>, wanted: &Header) {
         let (Some(search), Some(item)) = (&wanted.search, self.search_item()) else {
-            return;
+            return self.lose_search();
         };
+        *self.search.input.borrow_mut() = Some(search.input.clone());
         let field = item.searchField();
         let own = self.search.focus.clone();
         let input = search.input.clone();
@@ -1018,6 +1101,36 @@ impl Inner {
         } else if is_active && self.search.is_active.get() && !is_ours {
             // The app gave the keyboard to something else.
             self.window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    /// The field went. If it had the keyboard, no one tells the app or gives
+    /// the keyboard back.
+    fn lose_search(&self) {
+        let input = self.search.input.take();
+        self.search.text.borrow_mut().clear();
+        if !self.search.is_active.replace(false) {
+            return;
+        }
+        let own = &self.search.focus;
+        let _ = self.cx.clone().update(|window, cx| {
+            if own.is_focused(window) {
+                self.focus_before(window, cx);
+            }
+            if let Some(input) = input {
+                input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+            }
+            window.refresh();
+        });
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// Gives the keyboard in the toolkit back to what had it before the field.
+    fn focus_before(&self, window: &mut Window, cx: &mut App) {
+        let before = self.search.before.borrow();
+        match before.as_ref().and_then(|it| it.upgrade()) {
+            Some(before) => window.focus(&before, cx),
+            None => window.blur(cx),
         }
     }
 
@@ -1114,22 +1227,13 @@ impl Inner {
         let (own, input) = (&self.search.focus, &search.input);
         let _ = self.cx.clone().update(|window, cx| {
             if is_active {
-                let active = Active(Some((input.entity_id(), own.clone())));
-                cx.set_global(active);
+                let all = &mut cx.default_global::<Active>().0;
+                all.insert(input.entity_id(), own.downgrade());
                 if !own.is_focused(window) {
                     window.focus(own, cx);
                 }
             } else if was_active && own.is_focused(window) {
-                let before = self
-                    .search
-                    .before
-                    .borrow()
-                    .as_ref()
-                    .and_then(|it| it.upgrade());
-                match before {
-                    Some(before) => window.focus(&before, cx),
-                    None => window.blur(cx),
-                }
+                self.focus_before(window, cx);
             }
             if is_active != was_active {
                 input.update(cx, |_, cx| {

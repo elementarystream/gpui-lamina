@@ -102,6 +102,7 @@ impl HeaderTitle {
             && self.status == other.status
             && self.dot == other.dot
             && self.hollow == other.hollow
+            && self.centered == other.centered
             && self.opens.looks_like(&other.opens)
     }
 }

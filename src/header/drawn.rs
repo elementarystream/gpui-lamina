@@ -16,10 +16,10 @@ use crate::{Entry, Glyph, Palette, StatusDot, menu};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div, point, px,
-    size as area,
+    App, Bounds, ContentMask, Corners, Div, Focusable as _, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div,
+    point, px, size as area,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ const LIGHTS: f32 = 96.;
 const EDGE: f32 = 8.;
 /// How far below the header the shadow of a capsule can be seen.
 const BELOW: f32 = 48.;
+/// The widest title, as that of the system.
+const TITLE_WIDTH: f32 = 320.;
 const TITLE_RADIUS: f32 = 8.;
 const TITLE_PADDING: f32 = 8.;
 /// Between the parts of the header.
@@ -48,21 +50,21 @@ pub(super) struct Spots {
     places: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     left: Rc<RefCell<Option<SharedString>>>,
     /// How wide some parts were when they were last there.
-    widths: Rc<RefCell<HashMap<&'static str, f32>>>,
+    widths: Rc<RefCell<HashMap<SharedString, f32>>>,
 }
 
 impl Spots {
-    fn width(&self, part: &'static str) -> Option<f32> {
+    fn width(&self, part: &str) -> Option<f32> {
         self.widths.borrow().get(part).copied()
     }
 
     /// Notes how wide the element around it is, for the next frame.
-    fn measure(&self, part: &'static str) -> impl IntoElement + use<> {
-        let widths = self.widths.clone();
+    fn measure<P: Into<SharedString>>(&self, part: P) -> impl IntoElement + use<P> {
+        let (widths, part) = (self.widths.clone(), part.into());
         canvas(
             move |bounds, window, _| {
                 let width = f32::from(bounds.size.width);
-                if widths.borrow_mut().insert(part, width) != Some(width) {
+                if widths.borrow_mut().insert(part.clone(), width) != Some(width) {
                     window.request_animation_frame();
                 }
             },
@@ -153,7 +155,13 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let has_leading = !header.leading.is_empty();
     let lights = mac && !window.is_fullscreen();
     let start = if lights { LIGHTS } else { EDGE };
-    let is_centered = header.title.as_ref().is_some_and(|it| it.centered);
+    let hidden = match header.search {
+        Some(_) => Vec::new(),
+        None => hidden(&mut header, start, spots, window, cx),
+    };
+    let is_full = !hidden.is_empty();
+    // As the system, which centres a title only as long as all has room.
+    let is_centered = !is_full && header.title.as_ref().is_some_and(|it| it.centered);
     let search = header
         .search
         .take()
@@ -200,6 +208,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
                 };
                 // There is a gap before it also without buttons.
                 it.ml(px(-own - if has_leading { 0. } else { APART }))
+                    .mr(px(-TITLE_PADDING))
             })
     });
     let has_groups = !header.groups.is_empty();
@@ -220,13 +229,18 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             for (number, group) in header.groups.into_iter().enumerate() {
                 let side = Side::Trailing(number);
                 let marks = (spots, &marks);
-                groups = groups.child(capsules(group, side, disabled, marks, &p, window, cx));
+                let group = capsules(group, side, disabled, marks, &p, window, cx);
+                groups = groups.child(group.relative().child(spots.measure(group_name(number))));
             }
             if has_groups {
                 end = end.child(groups.child(spots.measure("groups")));
             }
         }
     }
+    let more = is_full.then(|| {
+        let marks = (spots, &marks);
+        more(hidden, disabled, marks, &p, window, cx)
+    });
     let has_search = search.is_some();
     if let Some(slot) = search {
         end = end
@@ -255,13 +269,70 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
                 div()
                     .flex()
                     .flex_none()
-                    .pr(px(EDGE))
+                    .when(!is_full, |it| it.pr(px(EDGE)))
                     .when(has_groups || has_search, |it| it.child(end)),
             )
             .justify_end()
-            .when(!is_centered, |it| it.ml_auto()),
-        );
+            // Beside what has no room, the rest stays near the title.
+            .when(!is_centered && !is_full, |it| it.ml_auto()),
+        )
+        .children(more.map(|it| it.flex_none().ml_auto().mr(px(EDGE))));
     div().relative().child(row).child(marks.shadows_below(&p))
+}
+
+fn group_name(number: usize) -> SharedString {
+    format!("group-{number}").into()
+}
+
+/// Takes the groups that have no room beside the title out of `header`, from the
+/// last one on. As in a toolbar of the system, the title goes before them.
+fn hidden(
+    header: &mut Header,
+    start: f32,
+    spots: &Spots,
+    window: &Window,
+    cx: &App,
+) -> Vec<Vec<HeaderButton>> {
+    let whole = spots.width("bar");
+    let whole = whole.unwrap_or_else(|| window.viewport_size().width.into());
+    let leading = match header.leading.is_empty() {
+        true => start,
+        false => start + spots.width("leading").unwrap_or(BUTTON) + APART,
+    };
+    let title = header.title.as_ref();
+    let title = title.map_or(0., |it| title_width(it, window, cx) + APART);
+    let widths: Vec<_> = (0..header.groups.len())
+        .map(|it| spots.width(&group_name(it)).unwrap_or(BUTTON))
+        .collect();
+    let room = whole - leading - title - EDGE;
+    let mut hidden = header.groups.split_off(fitting(&widths, room));
+    // Then the title has to go, too. What it opens stays.
+    if !hidden.is_empty()
+        && room < control::GLASS - 1.
+        && let Some(title) = header.title.take()
+        && !title.opens.is_none()
+    {
+        let mut button = HeaderButton::text(TITLE, title.name);
+        button.opens = title.opens;
+        hidden.insert(0, vec![button]);
+    }
+    hidden
+}
+
+/// How many groups of these `widths` have room. If not all have, the button for
+/// the others needs some, too.
+fn fitting(widths: &[f32], room: f32) -> usize {
+    let all: f32 = widths.iter().map(|it| it + APART).sum();
+    // The last one has no gap after it, and widths are not exact.
+    if all - APART <= room + 1. {
+        return widths.len();
+    }
+    let mut left = room - control::GLASS;
+    let fits = widths.iter().take_while(|it| {
+        left -= **it + APART;
+        left >= -1.
+    });
+    fits.count()
 }
 
 /// Whether the search field was open, and since when it opens or closes.
@@ -271,6 +342,8 @@ struct Fold {
     /// The width that it had then.
     moves: Option<(f32, Instant)>,
     width: f32,
+    /// How wide the header was.
+    whole: f32,
 }
 
 /// The place of the search field, or of the button for it.
@@ -329,11 +402,13 @@ fn slot(
     let fold = window.use_keyed_state(SharedString::from(id), cx, |_, _| Fold::default());
     let is_still = cx.reduce_motion();
     let (width, unfolded, moves) = fold.update(cx, |fold, _| {
-        if fold
-            .is_open
-            .replace(is_open)
-            .is_some_and(|it| it != is_open)
-        {
+        let turned = fold.is_open.replace(is_open);
+        // As in a toolbar of the system, it is at once what the window has room
+        // for while that gets another size.
+        let is_resized = std::mem::replace(&mut fold.whole, whole) != whole;
+        if is_resized {
+            fold.moves = None;
+        } else if turned.is_some_and(|it| it != is_open) {
             fold.moves = Some((fold.width, Instant::now()));
         }
         let done = fold
@@ -371,7 +446,7 @@ impl Slot {
         cx: &mut App,
     ) -> Div {
         let input = self.search.input.clone();
-        let glass_icon = Glyph::from(Icon::Search).symbol("magnifyingglass");
+        let glass_icon = Glyph::from(Icon::Search);
         if self.unfolded <= 0. {
             let click = move |window: &mut Window, cx: &mut App| {
                 input.update(cx, |input, cx| input.focus(window, cx));
@@ -480,7 +555,7 @@ fn title_width(title: &HeaderTitle, window: &Window, cx: &App) -> f32 {
     // The dot and the arrow with the room beside them.
     let status = f32::from(status) + if title.dot.is_some() { 10. } else { 0. };
     let arrow = if title.opens.is_none() { 0. } else { 15. };
-    f32::from(name).max(status) + arrow + TITLE_PADDING
+    (f32::from(name).max(status) + arrow).min(TITLE_WIDTH)
 }
 
 /// The name of a preferences window over its pages.
@@ -570,7 +645,7 @@ fn tab(
         .flex_none()
         .min_w(px(55.))
         .h(px(48.))
-        .px(px(6.5))
+        .px(px(6.25))
         .flex()
         .flex_col()
         .items_center()
@@ -768,7 +843,13 @@ fn title(
     cx: &mut App,
 ) -> Div {
     const ROOM: f32 = 2.;
-    let quiet = p.overlay(0.5, 0.55);
+    let is_active = window.is_window_active();
+    let quiet = match is_active {
+        true => p.overlay(0.5, 0.55),
+        false => p.overlay(0.278, 0.27),
+    };
+    let ink = if is_active { p.control_text } else { quiet };
+    let dot = |it: Hsla| if is_active { it } else { it.opacity(0.5) };
     // Some fonts are taller than a line, so what is cut off begins outside of it.
     let name = div()
         .overflow_hidden()
@@ -778,7 +859,7 @@ fn title(
         .text_size(px(size::BASE))
         .line_height(px(16.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.control_text)
+        .text_color(ink)
         .child(title.name.clone());
     let status = div()
         .flex()
@@ -787,13 +868,18 @@ fn title(
         .text_size(px(size::CAPTION))
         .line_height(px(14.))
         .text_color(quiet)
-        .children(title.dot.map(|it| StatusDot::new(it).hollow(title.hollow)))
+        .children(
+            title
+                .dot
+                .map(|it| StatusDot::new(dot(it)).hollow(title.hollow)),
+        )
         .child(title.status.clone());
     let face = div()
         .id(TITLE)
         .test_support()
         .relative()
         .min_w(px(0.))
+        .max_w(px(TITLE_WIDTH + 2. * TITLE_PADDING))
         .h(px(BUTTON))
         .px(px(TITLE_PADDING))
         .rounded(px(TITLE_RADIUS))
@@ -898,4 +984,22 @@ fn pressable(
             })
         });
     div().child(face).children(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_without_room_go_from_the_last_one_on() {
+        // With the gaps, 36 + 16 + 70 + 16 + 36.
+        let groups = [36., 70., 36.];
+        assert_eq!(fitting(&groups, 174.), 3);
+        // The button for the last one has its room.
+        assert_eq!(fitting(&groups, 172.), 1);
+        assert_eq!(fitting(&groups, 174. + 0.5 - 1.), 3);
+        assert_eq!(fitting(&groups, 88.), 1);
+        assert_eq!(fitting(&groups, 80.), 0);
+        assert_eq!(fitting(&[], 10.), 0);
+    }
 }
