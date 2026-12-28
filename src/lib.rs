@@ -26,7 +26,8 @@
 //! - a [`Sheet`]: `"sheet"`; a button of an [`Alert`]: `("alert-button", index)`
 //!   where the first is 0, the one that cancels 1, and the others follow;
 //! - in a [`Header`]: a button by its own id, `"header-title"`,
-//!   `"header-tab-<id>"`, the panel `"panel"`.
+//!   `"header-tab-<id>"`, the panel `"panel"`, and where it is drawn also
+//!   `"header-more"` for what has no room and `"header-search"`.
 
 pub mod alert;
 pub mod baseline;

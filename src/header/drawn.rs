@@ -23,7 +23,8 @@ use gpui_kit::{
     point, px, size as area,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -41,8 +42,13 @@ const APART: f32 = 16.;
 /// How wide the search field is at least and at most. With less room a button
 /// stands for it.
 const SEARCH: (f32, f32) = (160., 325.);
+/// The widest one that takes the room of others while it is used.
+const SEARCH_USED: f32 = 240.;
 /// Between the search field and the button for what it covers.
 const MORE_GAP: f32 = 8.;
+
+/// The name of the button that stands for those without room.
+const MORE: &str = "header-more";
 
 /// Where the buttons are, and which of them lost its panel to the press that
 /// goes on: its click does not open the panel again.
@@ -52,6 +58,8 @@ pub(super) struct Spots {
     left: Rc<RefCell<Option<SharedString>>>,
     /// How wide some parts were when they were last there.
     widths: Rc<RefCell<HashMap<SharedString, f32>>>,
+    /// The buttons that the one at the end stands for.
+    behind: Rc<RefCell<HashSet<SharedString>>>,
 }
 
 impl Spots {
@@ -59,13 +67,21 @@ impl Spots {
         self.widths.borrow().get(part).copied()
     }
 
-    /// Notes how wide the element around it is, for the next frame.
-    fn measure<P: Into<SharedString>>(&self, part: P) -> impl IntoElement + use<P> {
+    /// Notes how wide the element around it is without its `words`, for the
+    /// next frame.
+    fn measure<P: Into<SharedString>>(&self, part: P, words: f32) -> impl IntoElement + use<P> {
+        /// Parts of headers that were shown long ago go then.
+        const MOST: usize = 200;
         let (widths, part) = (self.widths.clone(), part.into());
         canvas(
             move |bounds, window, _| {
-                let width = f32::from(bounds.size.width);
-                if widths.borrow_mut().insert(part.clone(), width) != Some(width) {
+                let width = f32::from(bounds.size.width) - words;
+                let mut widths = widths.borrow_mut();
+                if widths.len() > MOST {
+                    widths.clear();
+                }
+                let old = widths.insert(part.clone(), width);
+                if old.is_none_or(|it| (it - width).abs() > 0.1) {
                     window.request_animation_frame();
                 }
             },
@@ -77,13 +93,19 @@ impl Spots {
         .size_full()
     }
 
+    /// Where the button is, or the one that stands for it.
     pub fn of(&self, id: &SharedString) -> Option<Bounds<Pixels>> {
-        self.places.borrow().get(id).copied()
+        let places = self.places.borrow();
+        match self.behind.borrow().contains(id) {
+            true => places.get(MORE).copied(),
+            false => places.get(id).copied(),
+        }
     }
 
     /// A press left the panel of `id`.
     pub fn leave(&self, id: &SharedString, pressed: Point<Pixels>) {
-        let on_button = self.of(id).is_some_and(|it| it.contains(&pressed));
+        let is_there = !self.behind.borrow().contains(id);
+        let on_button = is_there && self.of(id).is_some_and(|it| it.contains(&pressed));
         *self.left.borrow_mut() = on_button.then(|| id.clone());
     }
 
@@ -156,20 +178,17 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let has_leading = !header.leading.is_empty();
     let lights = mac && !window.is_fullscreen();
     let start = if lights { LIGHTS } else { EDGE };
-    let hidden = match header.search {
-        Some(_) => Vec::new(),
-        None => hidden(&mut header, start, spots, window, cx),
-    };
-    let is_full = !hidden.is_empty();
-    // As the system, which centres a title only as long as all has room.
-    let is_centered = !is_full && header.title.as_ref().is_some_and(|it| it.centered);
     let search = header
         .search
         .take()
         .map(|it| slot(it, &header, start, spots, window, cx));
-    if let Some(slot) = &search {
-        header.title = header.title.filter(|_| slot.has_title);
-    }
+    let after = search.as_ref().map(|it| it.width);
+    let hidden = hidden(&mut header, start, after, spots, window, cx);
+    let ids = hidden.iter().flatten().map(|it| it.id.clone());
+    *spots.behind.borrow_mut() = ids.collect();
+    let is_full = !hidden.is_empty();
+    // As the system, which centres a title only as long as all has room.
+    let is_centered = !is_full && header.title.as_ref().is_some_and(|it| it.centered);
     let mut row = div()
         .relative()
         .h(px(HEIGHT))
@@ -180,7 +199,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
         .whitespace_nowrap()
         .text_size(px(size::BASE))
         .text_color(p.text)
-        .child(spots.measure("bar"));
+        .child(spots.measure("bar", 0.));
     if mac {
         row = move_window(row);
     }
@@ -212,41 +231,25 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
                     .mr(px(-TITLE_PADDING))
             })
     });
+    let has_title = title.is_some();
     let has_groups = !header.groups.is_empty();
     let mut end = part();
-    match &search {
-        Some(slot) if !slot.has_groups => {
-            end = end.child(more(
-                header.groups,
-                disabled,
-                (spots, &marks),
-                &p,
-                window,
-                cx,
-            ));
-        }
-        _ => {
-            let mut groups = part();
-            for (number, group) in header.groups.into_iter().enumerate() {
-                let side = Side::Trailing(number);
-                let marks = (spots, &marks);
-                let group = capsules(group, side, disabled, marks, &p, window, cx);
-                groups = groups.child(group.relative().child(spots.measure(group_name(number))));
-            }
-            if has_groups {
-                end = end.child(groups.child(spots.measure("groups")));
-            }
-        }
-    }
-    let more = is_full.then(|| {
+    for (number, group) in header.groups.into_iter().enumerate() {
+        let (side, name) = (Side::Trailing(number), GroupWidth::of(&group, window, cx));
         let marks = (spots, &marks);
-        more(hidden, disabled, marks, &p, window, cx)
-    });
+        let group = capsules(group, side, disabled, marks, &p, window, cx).relative();
+        end = end.child(group.child(spots.measure(name.key, name.words)));
+    }
+    let mut last = div().flex().flex_none().gap(px(MORE_GAP));
+    if is_full {
+        let marks = (spots, &marks);
+        last = last.child(more(hidden, disabled, marks, &p, window, cx));
+    }
     let has_search = search.is_some();
-    if let Some(slot) = search {
-        end = end
-            .gap(px(if slot.has_groups { APART } else { MORE_GAP }))
-            .child(slot.show(disabled, (spots, &marks), &p, window, cx));
+    let search = search.map(|it| it.show(disabled, (spots, &marks), &p, window, cx));
+    match is_full {
+        true => last = last.children(search),
+        false => end = end.children(search),
     }
     // Both sides of a title in the middle take the same room, as far as they
     // can.
@@ -259,57 +262,110 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             div()
                 .flex()
                 .flex_none()
-                .pl(px(start))
+                // Without a title there is no gap before what comes next.
+                .pl(px(match is_full && !has_leading && !has_title {
+                    true => start - APART,
+                    false => start,
+                }))
                 .when(has_leading, |it| {
-                    it.child(leading.child(spots.measure("leading")))
+                    it.child(leading.child(spots.measure("leading", 0.)))
                 }),
         ))
         .children(title)
-        .child(
-            side(
-                div()
-                    .flex()
-                    .flex_none()
-                    .when(!is_full, |it| it.pr(px(EDGE)))
-                    .when(has_groups || has_search, |it| it.child(end)),
-            )
-            .justify_end()
+        // Without groups there is no gap for them, either.
+        .when(has_groups || !is_full, |it| {
+            let end = div()
+                .flex()
+                .flex_none()
+                .when(!is_full, |it| it.pr(px(EDGE)))
+                .when(has_groups || has_search, |it| it.child(end));
             // Beside what has no room, the rest stays near the title.
-            .when(!is_centered && !is_full, |it| it.ml_auto()),
-        )
-        .children(more.map(|it| it.flex_none().ml_auto().mr(px(EDGE))));
+            let apart = !is_centered && !is_full;
+            it.child(side(end).justify_end().when(apart, |it| it.ml_auto()))
+        })
+        .when(is_full, |it| it.child(last.ml_auto().mr(px(EDGE))));
     div().relative().child(row).child(marks.shadows_below(&p))
 }
 
-fn group_name(number: usize) -> SharedString {
-    format!("group-{number}").into()
+/// What the width of a group goes by: what is in it, and apart from that how
+/// wide its words are. So one that has no room can change its words.
+struct GroupWidth {
+    key: SharedString,
+    words: f32,
+    /// How wide the rest is about, until it was measured.
+    rest: f32,
+}
+
+impl GroupWidth {
+    fn of(group: &[HeaderButton], window: &Window, cx: &App) -> Self {
+        let mut key = String::from("group");
+        let (mut words, mut rest) = (0., 2.);
+        for it in group {
+            let has_menu = it.opens.menu.is_some();
+            let has_icon = it.icon.is_some() || it.ring.is_some();
+            let _ = write!(key, " {}:{}{has_menu}{has_icon}", it.id, it.worded);
+            rest += BUTTON + if has_menu { 14. } else { capsule::GAP };
+            if it.worded {
+                let text = it.room.as_ref().filter(|_| !has_menu).unwrap_or(&it.label);
+                let width = control::text_width(text, size::BASE, FontWeight::NORMAL, window, cx);
+                words += f32::from(width).ceil();
+            }
+        }
+        Self {
+            key: key.into(),
+            words,
+            rest,
+        }
+    }
+
+    fn width(&self, spots: &Spots) -> f32 {
+        spots.width(&self.key).unwrap_or(self.rest) + self.words
+    }
+}
+
+fn group_widths(header: &Header, spots: &Spots, window: &Window, cx: &App) -> Vec<f32> {
+    let width = |it: &Vec<HeaderButton>| GroupWidth::of(it, window, cx).width(spots);
+    header.groups.iter().map(width).collect()
+}
+
+/// Where the title begins.
+fn before_title(header: &Header, start: f32, spots: &Spots) -> f32 {
+    let is_centered = header.title.as_ref().is_some_and(|it| it.centered);
+    match header.leading.is_empty() {
+        true if is_centered => start + APART,
+        true => start,
+        false => start + spots.width("leading").unwrap_or(BUTTON) + APART,
+    }
 }
 
 /// Takes the groups that have no room beside the title out of `header`, from the
-/// last one on. As in a toolbar of the system, the title goes before them.
+/// last one on. As in a toolbar of the system, the title goes after them.
+/// `search` is how wide the search field is.
 fn hidden(
     header: &mut Header,
     start: f32,
+    search: Option<f32>,
     spots: &Spots,
     window: &Window,
     cx: &App,
 ) -> Vec<Vec<HeaderButton>> {
     let whole = spots.width("bar");
     let whole = whole.unwrap_or_else(|| window.viewport_size().width.into());
-    let leading = match header.leading.is_empty() {
-        true => start,
-        false => start + spots.width("leading").unwrap_or(BUTTON) + APART,
-    };
+    let leading = before_title(header, start, spots);
     let title = header.title.as_ref();
     let title = title.map_or(0., |it| title_width(it, window, cx) + APART);
-    let widths: Vec<_> = (0..header.groups.len())
-        .map(|it| spots.width(&group_name(it)).unwrap_or(BUTTON))
-        .collect();
-    let room = whole - leading - title - EDGE;
-    let mut hidden = header.groups.split_off(fitting(&widths, room));
+    let widths = group_widths(header, spots, window, cx);
+    let room = whole - leading - title - EDGE - search.map_or(0., |it| it + APART);
+    // The button for the others is nearer to the field than they are.
+    let more = control::GLASS - search.map_or(0., |_| APART - MORE_GAP);
+    let mut hidden = header.groups.split_off(fitting(&widths, room, more));
     // Then the title has to go, too. What it opens stays.
-    if !hidden.is_empty()
-        && room < control::GLASS - 1.
+    let is_narrow = match hidden.is_empty() {
+        // It has a gap after it that nothing needs.
+        true => header.groups.is_empty() && search.is_some() && room < -1.,
+        false => room < more - 1.,
+    };
+    if is_narrow
         && let Some(title) = header.title.take()
         && !title.opens.is_none()
     {
@@ -321,14 +377,14 @@ fn hidden(
 }
 
 /// How many groups of these `widths` have room. If not all have, the button for
-/// the others needs some, too.
-fn fitting(widths: &[f32], room: f32) -> usize {
+/// the others needs some, too, which is `more`.
+fn fitting(widths: &[f32], room: f32, more: f32) -> usize {
     let all: f32 = widths.iter().map(|it| it + APART).sum();
     // The last one has no gap after it, and widths are not exact.
     if all - APART <= room + 1. {
         return widths.len();
     }
-    let mut left = room - control::GLASS;
+    let mut left = room - more;
     let fits = widths.iter().take_while(|it| {
         left -= **it + APART;
         left >= -1.
@@ -353,9 +409,6 @@ struct Slot {
     width: f32,
     /// How much of the field is to be seen, and not of the button.
     unfolded: f32,
-    /// Whether the title and the groups have room beside it.
-    has_title: bool,
-    has_groups: bool,
 }
 
 fn slot(
@@ -368,16 +421,13 @@ fn slot(
 ) -> Slot {
     let whole = spots.width("bar");
     let whole = whole.unwrap_or_else(|| window.viewport_size().width.into());
-    let with_gap = |it: f32| if it > 0. { it + APART } else { 0. };
-    let part = |is_there: bool, name| match is_there {
-        true => with_gap(spots.width(name).unwrap_or(BUTTON)),
-        false => 0.,
-    };
-    let leading = start + part(!header.leading.is_empty(), "leading");
-    let groups = part(!header.groups.is_empty(), "groups");
+    let leading = before_title(header, start, spots);
+    let groups = group_widths(header, spots, window, cx);
+    let has_groups = !groups.is_empty();
+    let groups: f32 = groups.iter().map(|it| it + APART).sum();
     let title = header.title.as_ref();
-    let title_width = title.map_or(0., |it| with_gap(title_width(it, window, cx)));
-    let free = match header.title.as_ref().is_some_and(|it| it.centered) {
+    let title_width = title.map_or(0., |it| title_width(it, window, cx) + APART);
+    let free = match title.is_some_and(|it| it.centered) {
         true => (whole - title_width) / 2. - APART / 2.,
         false => whole - leading - title_width,
     };
@@ -391,12 +441,13 @@ fn slot(
         (false, _) => control::GLASS,
         (true, true) => free.min(most),
         (true, false) => {
-            let more = if groups > 0. {
+            let has_more = has_groups || title.is_some_and(|it| !it.opens.is_none());
+            let more = if has_more {
                 control::GLASS + MORE_GAP
             } else {
                 0.
             };
-            (whole - leading - more - EDGE).clamp(control::GLASS, most)
+            (whole - leading - more - EDGE).clamp(control::GLASS, SEARCH_USED)
         }
     };
     let id = format!("header-search-{}", search.input.entity_id());
@@ -427,13 +478,10 @@ fn slot(
     if moves {
         window.request_animation_frame();
     }
-    let left = whole - leading - width - EDGE;
     Slot {
         search,
         width,
         unfolded,
-        has_title: title.is_some_and(|it| it.centered) || left - groups >= title_width - 1.,
-        has_groups: groups == 0. || left >= groups - 1.,
     }
 }
 
@@ -535,9 +583,9 @@ fn more(
         menu: Some(Rc::new(entries)),
         click: None,
     };
-    let id = SharedString::from("header-more");
+    let id = SharedString::from(MORE);
     let button = pressable(
-        |is_open, window| face.show("header-more".into(), is_open, p, window),
+        |is_open, window| face.show(MORE.into(), is_open, p, window),
         id,
         label,
         opens,
@@ -1012,13 +1060,14 @@ mod tests {
     #[test]
     fn groups_without_room_go_from_the_last_one_on() {
         // With the gaps, 36 + 16 + 70 + 16 + 36.
+        use control::GLASS;
         let groups = [36., 70., 36.];
-        assert_eq!(fitting(&groups, 174.), 3);
+        assert_eq!(fitting(&groups, 174., GLASS), 3);
         // The button for the last one has its room.
-        assert_eq!(fitting(&groups, 172.), 1);
-        assert_eq!(fitting(&groups, 174. + 0.5 - 1.), 3);
-        assert_eq!(fitting(&groups, 88.), 1);
-        assert_eq!(fitting(&groups, 80.), 0);
-        assert_eq!(fitting(&[], 10.), 0);
+        assert_eq!(fitting(&groups, 172., GLASS), 1);
+        assert_eq!(fitting(&groups, 174. + 0.5 - 1., GLASS), 3);
+        assert_eq!(fitting(&groups, 88., GLASS), 1);
+        assert_eq!(fitting(&groups, 80., GLASS), 0);
+        assert_eq!(fitting(&[], 10., GLASS), 0);
     }
 }
