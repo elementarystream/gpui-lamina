@@ -1,6 +1,6 @@
 //! Controls for the rows of a form: a switch, and a field for a path.
 
-use crate::control::{self, Part, focus_ring, knob_shadow};
+use crate::control::{self, Part, drop_shadow, focus_ring, knob_shadow};
 use crate::form::Change;
 use crate::motion::Lens;
 use crate::theme::{Palette, palette};
@@ -10,10 +10,11 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnimationExt as _, AnimationPhase, App, Bounds, DispatchPhase, Div, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels,
-    RenderOnce, Role, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, canvas, div, hsla, px,
+    AnimationExt as _, AnimationPhase, App, Bounds, BoxShadow, DispatchPhase, Div, ElementId,
+    Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement as _, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, black, canvas, div, hsla, px,
+    white,
 };
 use std::rc::Rc;
 use std::time::Instant;
@@ -34,6 +35,9 @@ const LENS: (f32, f32) = (50., 30.);
 const LENS_EDGE: f32 = 9.25;
 const LENS_TRACK: f32 = 18.;
 
+/// How much the track darkens under the lens, or lightens in the dark.
+const TINT: (f32, f32) = (0.09, 0.12);
+
 /// A press on a switch, from when the button of the mouse went down on.
 #[derive(Default)]
 struct Press {
@@ -41,6 +45,8 @@ struct Press {
     up: Option<Instant>,
     /// Where the pointer sent the knob, if it left it.
     to: Option<bool>,
+    /// How the lens of the press before looked then.
+    from: Lens,
 }
 
 impl Press {
@@ -64,7 +70,7 @@ impl Press {
         let since = down.elapsed();
         let held = self.up.map(|it| it - down);
         let moves = since < held.map_or(Lens::COMES, |it| it + Lens::GOES);
-        (Lens::at(since, held), moves)
+        (Lens::at(since, held, self.from), moves)
     }
 }
 
@@ -75,6 +81,21 @@ fn sent(on: bool, x: f32) -> bool {
         true => x >= WIDTH - MARGIN - KNOB,
         false => x > MARGIN + KNOB,
     }
+}
+
+/// What the knob throws round it. That of the lens is wide and soft, and in the
+/// dark it is a glow.
+fn shadows(look: Lens, p: &Palette) -> Vec<BoxShadow> {
+    let mut all = knob_shadow();
+    for it in &mut all {
+        it.color.a *= 1. - look.grown;
+    }
+    let lens = match p.is_dark() {
+        true => drop_shadow(white().opacity(0.065 * look.grown), 6., 5.),
+        false => drop_shadow(black().opacity(0.12 * look.grown), 8., 7.),
+    };
+    all.extend(lens);
+    all
 }
 
 /// The knob as a lens over the track: it shows the ground round its edge, and
@@ -107,7 +128,7 @@ fn lens(at: AnimationPhase, look: Lens, track: [Hsla; 2], knob: Hsla, p: &Palett
         .top(px((HEIGHT - height) / 2.))
         .w(px(width))
         .h(px(height))
-        .child(control::shadow_around(radius, knob_shadow()))
+        .child(control::shadow_around(radius, shadows(look, p)))
         .child(layer().opacity(look.ring).bg(ground).child(inner))
         .child(layer().bg(knob.opacity(1. - look.clear)))
         .child(
@@ -156,6 +177,10 @@ impl RenderOnce for Switch {
         let (focus, ring) = control::focus(self.id.clone(), !self.disabled, window, cx);
         let (on, change) = (self.on, self.change);
         let press = window.use_keyed_state((self.id.clone(), "press"), cx, |_, _| Press::default());
+        if self.disabled && press.read(cx).is_held() {
+            // Nothing tells of the end of this press any more.
+            press.update(cx, |it, _| it.end());
+        }
         let (look, moves) = match cx.reduce_motion() {
             true => (Lens::default(), false),
             false => press.read(cx).lens(),
@@ -181,6 +206,8 @@ impl RenderOnce for Switch {
             };
             let body = body.child(fill(off_fill)).child(fill(on_fill));
             if look != Lens::default() {
+                let tint = p.overlay(TINT.0, TINT.1);
+                let body = body.child(fill(tint.opacity(look.grown)));
                 return body.child(lens(at, look, [off_fill, on_fill], knob, &p));
             }
             body.child(
@@ -222,6 +249,7 @@ impl RenderOnce for Switch {
                     pressed.update(cx, |it, _| {
                         *it = Press {
                             down: Some(Instant::now()),
+                            from: it.lens().0,
                             ..Press::default()
                         };
                     });
