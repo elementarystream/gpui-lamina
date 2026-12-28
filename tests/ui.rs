@@ -12,9 +12,9 @@ use gpui_kit::{
 };
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
-    Alert, Button, Checkbox, Icon, IconButton, LinkButton, Notice, Popover, PopupButton,
-    RadioGroup, Segmented, Sheet, Slider, Stepper, Switch, TabStops, TextField, set_tab_stops,
-    sheet,
+    Alert, Button, Checkbox, Header, HeaderButton, HeaderPanel, HeaderTab, Icon, IconButton,
+    LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented, Sheet, Slider, Stepper,
+    Switch, TabStops, TextField, set_tab_stops, sheet,
 };
 use std::rc::Rc;
 
@@ -365,6 +365,96 @@ fn a_switch_goes_where_the_pointer_sends_it(cx: &mut TestAppContext) {
         assert_eq!(page.read(cx).log.len(), 1);
         window.click("switch", cx);
         assert_eq!(page.read(cx).log.len(), 2);
+    })
+    .unwrap();
+}
+
+/// A window whose header is off under a sheet but for one button.
+struct Asked {
+    log: Vec<SharedString>,
+    is_listed: bool,
+    has_tabs: bool,
+    focus: FocusHandle,
+}
+
+impl Render for Asked {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.has_tabs {
+            let tab = HeaderTab::new("general", Icon::Settings, "General");
+            return div().size_full().child(
+                Header::new("tabs")
+                    .tabs("general", [tab], |_, _, _| {})
+                    .tabs_label("Pages"),
+            );
+        }
+        let say = |text: &'static str| {
+            cx.processor(move |this: &mut Self, (), _, cx| {
+                this.is_listed |= text == "waiting";
+                this.log.push(text.into());
+                cx.notify();
+            })
+        };
+        let (add, waiting, inside) = (say("add"), say("waiting"), say("inside"));
+        let content = Button::new("inside", "First").on_click(move |_, w, cx| inside((), w, cx));
+        let panel = self
+            .is_listed
+            .then(|| HeaderPanel::new(200., content, |_, _| {}));
+        let header = Header::new("header")
+            .group([HeaderButton::new("add", Icon::Plus, "Add")
+                .on_click(move |window, cx| add((), window, cx))])
+            .group([HeaderButton::new("waiting", Icon::Info, "Waiting")
+                .over_sheets()
+                .panel(panel)
+                .on_click(move |window, cx| waiting((), window, cx))])
+            .disabled(true);
+        div()
+            .size_full()
+            .relative()
+            .child(header)
+            .child(Sheet::plain(&self.focus, "Password").content(800., div()))
+    }
+}
+
+#[gpui_kit::test]
+fn a_header_button_works_over_a_sheet(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    // The sheet reaches under the header and its panel.
+    let window = cx.open_window(size(px(640.), px(300.)), |window, cx| {
+        let view = cx.new(|cx| Asked {
+            log: Vec::new(),
+            is_listed: false,
+            has_tabs: false,
+            focus: cx.focus_handle(),
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let page = page.unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("add").disabled(), Some(true));
+        window.click("add", cx);
+        assert!(page.read(cx).log.is_empty());
+        assert_ne!(window.find("waiting").disabled(), Some(true));
+        window.click("waiting", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("panel").visible());
+        window.click("inside", cx);
+        assert_eq!(page.read(cx).log.join(" "), "waiting inside");
+        page.update(cx, |it, cx| {
+            it.has_tabs = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("header-tabs").label(), Some("Pages"));
+        assert!(window.find("header-tab-general").visible());
     })
     .unwrap();
 }

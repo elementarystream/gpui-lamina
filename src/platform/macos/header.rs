@@ -208,6 +208,18 @@ define_class!(
             }
         }
 
+        /// The system asks for each item of the `»` menu of a narrow toolbar,
+        /// and without an answer turns on what the header has turned off.
+        #[unsafe(method(validateToolbarItem:))]
+        fn is_on(&self, item: &NSToolbarItem) -> bool {
+            let name = name_of(&item.itemIdentifier());
+            self.inner().is_some_and(|it| {
+                let header = it.wanted();
+                let button = header.buttons().find(|it| it.id == name);
+                button.map_or(!header.disabled, |it| !it.is_off(header.disabled))
+            })
+        }
+
         #[unsafe(method(pressView:))]
         fn press_view(&self, button: &NSButton) {
             if let (Some(inner), Some(name)) = (self.inner(), button.identifier()) {
@@ -535,6 +547,7 @@ impl Delegate {
 
     /// Gives an item the look of its button.
     fn dress(&self, item: &NSToolbarItem, button: &HeaderButton, disabled: bool) {
+        let off = button.is_off(disabled);
         let label = NSString::from_str(&button.label);
         let assets = self.inner().map(|it| it.assets.clone());
         let shown = match button.ring {
@@ -547,8 +560,8 @@ impl Delegate {
         let view = item.view().and_then(|it| it.downcast::<NSButton>().ok());
         if let Some(view) = &view {
             Self::dress_view(view, button, button.room.as_deref(), shown.as_deref());
-            view.setEnabled(!disabled && !button.disabled);
-            let entry = self.entry(&button.id, &label, disabled || button.disabled);
+            view.setEnabled(!off);
+            let entry = self.entry(&button.id, &label, off);
             entry.setImage(shown.as_deref());
             entry.setState(match button.pressed {
                 Some(true) => NSControlStateValueOn,
@@ -564,7 +577,7 @@ impl Delegate {
         } else {
             ns_string!("")
         });
-        item.setEnabled(!disabled && !button.disabled);
+        item.setEnabled(!off);
         let badge = match (button.badge, button.marked) {
             (0, false) => None,
             (0, true) => Some(NSItemBadge::indicatorBadge()),
@@ -574,7 +587,14 @@ impl Delegate {
         if let (Some(entries), Some(item)) =
             (&button.opens.menu, item.downcast_ref::<NSMenuToolbarItem>())
         {
-            item.setMenu(&self.menu(&button.id, entries));
+            let menu = self.menu(&button.id, entries);
+            if off {
+                // The `»` menu of a narrow toolbar opens it all the same.
+                for entry in menu.itemArray() {
+                    entry.setEnabled(false);
+                }
+            }
+            item.setMenu(&menu);
         }
     }
 

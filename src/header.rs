@@ -108,6 +108,7 @@ pub struct HeaderButton {
     /// The label whose room it keeps.
     pub(crate) room: Option<SharedString>,
     pub(crate) disabled: bool,
+    pub(crate) over_sheets: bool,
     /// Whether it is on, for one that turns something on and off.
     pub(crate) pressed: Option<bool>,
     pub(crate) badge: usize,
@@ -144,6 +145,7 @@ impl HeaderButton {
             worded: false,
             room: None,
             disabled: false,
+            over_sheets: false,
             pressed: None,
             badge: 0,
             marked: false,
@@ -183,6 +185,20 @@ impl HeaderButton {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    /// Keeps the button at work while [`Header::disabled`] turns the others off,
+    /// with its menu or its panel: for something that goes on while a sheet is
+    /// open. A drawn header shows it, and what it opens, over the veil of the
+    /// sheet.
+    pub fn over_sheets(mut self) -> Self {
+        self.over_sheets = true;
+        self
+    }
+
+    /// Whether it is off in a header that is `disabled` or not.
+    pub(crate) fn is_off(&self, disabled: bool) -> bool {
+        self.disabled || disabled && !self.over_sheets
     }
 
     /// For a button that turns something on and off, as an inspector: whether
@@ -295,6 +311,9 @@ impl HeaderTitle {
 /// the top.
 const LIGHTS_WITH_TABS: f32 = 9.;
 
+/// The order of what is drawn over the veil of a sheet.
+pub(crate) const OVER_SHEETS: usize = 2;
+
 /// The name of the title among the buttons.
 pub(crate) const TITLE: &str = "header-title";
 
@@ -306,6 +325,7 @@ pub struct Header {
     pub(crate) groups: Vec<Vec<HeaderButton>>,
     pub(crate) search: Option<HeaderSearch>,
     pub(crate) tabs: Option<Tabs>,
+    pub(crate) tabs_label: Option<SharedString>,
     pub(crate) disabled: bool,
 }
 
@@ -318,6 +338,7 @@ impl Header {
             groups: Vec::new(),
             search: None,
             tabs: None,
+            tabs_label: None,
             disabled: false,
         }
     }
@@ -383,11 +404,23 @@ impl Header {
         self
     }
 
-    /// Turns every button off. An app does so while a sheet is open: a drawn
+    /// What a screen reader says for the tabs as a group. The system has words
+    /// of its own for its header.
+    pub fn tabs_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.tabs_label = Some(label.into());
+        self
+    }
+
+    /// Turns every button off but those that stay
+    /// [over sheets](HeaderButton::over_sheets). An app does so while a sheet is open: a drawn
     /// sheet cannot cover the header of the system.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    pub(crate) fn buttons(&self) -> impl Iterator<Item = &HeaderButton> {
+        self.leading.iter().chain(&self.groups).flatten()
     }
 
     /// The open panel and the name of what it is open under.
@@ -420,6 +453,11 @@ impl RenderOnce for Header {
             spots: drawn::Spots::default(),
         });
         let mut panel = self.take_panel();
+        // Under the sheet otherwise, which comes later in the window.
+        let is_over = panel.as_ref().is_some_and(|(id, _)| {
+            self.disabled && self.buttons().any(|it| it.over_sheets && it.id == *id)
+        });
+        let priority = if is_over { OVER_SHEETS } else { 1 };
         let p = crate::theme::palette(cx);
         for button in self.leading.iter_mut().chain(&mut self.groups).flatten() {
             button.ring = button.progress.map(|it| Ring::new(it, &p));
@@ -446,11 +484,12 @@ impl RenderOnce for Header {
                 let search = bar.search(self.search.as_ref(), window, cx);
                 let height = bar.show(self);
                 bar.point_at(panel.as_ref().map(|it| (it.0.clone(), it.1.close.clone())));
-                let layer = panel.map(|it| panel::native(it, bar, &state, window, cx));
+                let layer = panel.map(|it| panel::native(it, priority, bar, &state, window, cx));
                 (frame.h(height).children(search), layer)
             }
             None => {
-                let layer = panel.map(|it| panel::drawn(it, spots.clone(), &state, window, cx));
+                let layer =
+                    panel.map(|it| panel::drawn(it, priority, spots.clone(), &state, window, cx));
                 match self.tabs.take() {
                     Some(tabs) => {
                         let bar = drawn::tabs(&self, tabs, window, cx);

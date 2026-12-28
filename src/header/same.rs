@@ -5,10 +5,6 @@ use super::{Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, Tabs};
 use crate::menu::{Entry, Kind};
 
 impl Header {
-    pub(crate) fn buttons(&self) -> impl Iterator<Item = &HeaderButton> {
-        self.leading.iter().chain(&self.groups).flatten()
-    }
-
     /// Whether both have the same buttons in the same places.
     pub(crate) fn is_built_like(&self, other: &Self) -> bool {
         let same = |a: &[Vec<HeaderButton>], b: &[Vec<HeaderButton>]| {
@@ -88,6 +84,7 @@ impl HeaderButton {
             && self.worded == other.worded
             && self.room == other.room
             && self.disabled == other.disabled
+            && self.over_sheets == other.over_sheets
             && self.pressed == other.pressed
             && self.badge == other.badge
             && self.marked == other.marked
