@@ -4,17 +4,20 @@
 use crate::baseline::Line;
 use crate::control::{cancels, drop_shadow};
 use crate::motion::{Kind, Stage};
+use crate::popover::cover;
+use crate::scroll;
 pub use crate::sign::Tone;
 use crate::theme::{palette, size, theme};
 use crate::{Glyph, Palette, icon};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
-    relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowId, deferred, div,
+    px, relative,
 };
+use std::rc::{Rc, Weak};
 
 type Action = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -153,7 +156,12 @@ impl Sheet {
         let p = palette(cx);
         let font = theme(cx).ui_font();
         let (background, color) = colors(self.tone, &p);
-        let title = Line::new(font.clone(), size::HEADLINE)
+        // Without an icon it has the size that AppKit gives it.
+        let title_size = match self.icon {
+            Some(_) => size::HEADLINE,
+            None => size::BASE,
+        };
+        let title = Line::new(font.clone(), title_size)
             .relative(TITLE_LINE)
             .metrics(window, &self.title);
         let under = Line::new(font, size::SMALL).metrics(window, &self.under);
@@ -171,7 +179,7 @@ impl Sheet {
             .mt(px(top))
             .child(
                 div()
-                    .text_size(px(size::HEADLINE))
+                    .text_size(px(title_size))
                     .font_weight(FontWeight::BOLD)
                     .line_height(relative(TITLE_LINE))
                     .child(self.title.clone()),
@@ -225,8 +233,10 @@ impl RenderOnce for Sheet {
         let p = palette(cx);
         let header = self.header(window, cx);
         // Its size stays, as its contents have theirs.
-        let stage = window.use_keyed_state("sheet-stage", cx, |_, _| Stage::default());
-        let look = stage.read(cx).look(Kind::Alert, window);
+        let stage = window.use_keyed_state("sheet-stage", cx, |_, _| Rc::new(Stage::default()));
+        let stage = stage.read(cx).clone();
+        Shown::note(&stage, window, cx);
+        let (look, goes) = (stage.look(Kind::Sheet, window), stage.goes());
         let (dismiss, submit) = (self.dismiss, self.submit);
         let (height, body) = match self.content {
             Some((height, content)) => (
@@ -251,6 +261,10 @@ impl RenderOnce for Sheet {
             .a11y_synthetic_children(|builder| builder.parent_node().set_modal())
             .tab_group()
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if goes {
+                    cx.stop_propagation();
+                    return;
+                }
                 let action = match event.keystroke.key.as_str() {
                     _ if cancels(&event.keystroke) => &dismiss,
                     "enter" => &submit,
@@ -272,6 +286,8 @@ impl RenderOnce for Sheet {
             .border_1()
             .border_color(p.edge)
             .shadow(drop_shadow(p.shadow, 16., 48.))
+            .relative()
+            .top(px(-look.up))
             .opacity(look.opacity)
             .text_size(px(size::BASE))
             .text_color(p.text)
@@ -284,16 +300,68 @@ impl RenderOnce for Sheet {
                     .items_center()
                     .gap(px(8.))
                     .px(px(INSET))
-                    .py(px(18.))
+                    .py(px(20.))
                     .border_t_1()
                     .border_color(p.tile)
                     .children(self.leading)
                     .child(div().flex_1())
-                    .children(self.buttons),
+                    .child(
+                        // As those of AppKit they are as wide as the widest.
+                        div()
+                            .grid()
+                            .grid_cols(u16::try_from(self.buttons.len()).unwrap_or(1).max(1))
+                            .gap(px(8.))
+                            .children(self.buttons),
+                    ),
             )
+            .when(goes, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
         veil(sheet, look.veil, &p)
     }
+}
+
+/// The sheets that are shown, each with its window.
+#[derive(Default)]
+struct Shown(Vec<(WindowId, Weak<Stage>)>);
+
+impl Global for Shown {}
+
+impl Shown {
+    fn note(stage: &Rc<Stage>, window: &Window, cx: &mut App) {
+        let id = window.window_handle().window_id();
+        let shown = &mut cx.default_global::<Self>().0;
+        if !shown.iter().any(|it| it.1.ptr_eq(&Rc::downgrade(stage))) {
+            shown.retain(|it| it.0 != id && it.1.strong_count() > 0);
+            shown.push((id, Rc::downgrade(stage)));
+        }
+    }
+}
+
+/// Lets the sheet of the window go as that of the system does, and then does
+/// `then`, in which the view leaves the sheet out. One that is left out without
+/// this is gone at once. For the buttons of a sheet and [`Sheet::on_dismiss`].
+pub fn leave(
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let id = window.window_handle().window_id();
+    let shown = cx.try_global::<Shown>().and_then(|shown| {
+        let found = shown.0.iter().find(|it| it.0 == id)?;
+        found.1.upgrade()
+    });
+    let Some(stage) = shown else {
+        then(window, cx);
+        return;
+    };
+    let left = Rc::downgrade(&stage);
+    stage.leave(Kind::Sheet, window, cx, move |window, cx| {
+        then(window, cx);
+        // The view may show it again, or another one in its place.
+        if let Some(stage) = left.upgrade() {
+            stage.reset();
+        }
+    });
 }
 
 /// The body of a sheet, which scrolls when there is no room for it. A line parts
@@ -335,6 +403,7 @@ fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut A
         .flex_col()
         .min_h_0()
         .child(scrolls)
+        .child(scroll::bar(&scroll, p, window, cx))
         .children(line)
         .into_any_element()
 }

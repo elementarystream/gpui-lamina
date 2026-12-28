@@ -61,6 +61,11 @@ fn part(since: Duration, millis: f32) -> f32 {
     (since.as_secs_f32() * 1000. / millis).min(1.)
 }
 
+/// A way that begins and ends gently, half of a swing.
+fn swing(part: f32) -> f32 {
+    (1. - (std::f32::consts::PI * part).cos()) / 2.
+}
+
 /// How something that floats looks on its way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Look {
@@ -68,6 +73,8 @@ pub(crate) struct Look {
     pub opacity: f32,
     /// How much of the veil is there.
     pub veil: f32,
+    /// How far above its place it is.
+    pub up: f32,
 }
 
 impl Look {
@@ -75,6 +82,7 @@ impl Look {
         scale: 1.,
         opacity: 1.,
         veil: 1.,
+        up: 0.,
     };
 
     pub fn is_still(&self) -> bool {
@@ -95,16 +103,23 @@ pub(crate) enum Kind {
     Popover,
     /// Grows round its middle.
     Alert,
+    /// Comes down to its place.
+    Sheet,
 }
 
 impl Kind {
     /// No scale on the way is above this one.
     pub const LARGEST: f32 = 1.03;
+    /// How long a sheet takes, either way, and how far it goes. It has no other
+    /// distance in a large window or for a high sheet.
+    const SHEET: f32 = 250.;
+    const DOWN: f32 = 32.;
 
     fn comes_for(self) -> Duration {
         seconds(match self {
             Self::Popover => 500.,
             Self::Alert => 240.,
+            Self::Sheet => Self::SHEET,
         })
     }
 
@@ -112,6 +127,7 @@ impl Kind {
         seconds(match self {
             Self::Popover => 270.,
             Self::Alert => 260.,
+            Self::Sheet => Self::SHEET,
         })
     }
 
@@ -129,7 +145,7 @@ impl Kind {
                 Look {
                     scale,
                     opacity: scale.min(1.),
-                    veil: 1.,
+                    ..Look::STILL
                 }
             }
             Self::Alert => {
@@ -145,6 +161,16 @@ impl Kind {
                     scale,
                     opacity: part(since, 130.),
                     veil: part(since, 240.),
+                    up: 0.,
+                }
+            }
+            Self::Sheet => {
+                let way = part(since, Self::SHEET);
+                Look {
+                    opacity: part(since, 130.),
+                    veil: way,
+                    up: Self::DOWN * (1. - swing(way)),
+                    ..Look::STILL
                 }
             }
         }
@@ -157,7 +183,7 @@ impl Kind {
                 Look {
                     scale: left.max(0.),
                     opacity: left.clamp(0., 1.),
-                    veil: 1.,
+                    ..Look::STILL
                 }
             }
             Self::Alert => {
@@ -166,6 +192,16 @@ impl Kind {
                     scale: 0.9 + 0.1 * left,
                     opacity: left,
                     veil: left,
+                    up: 0.,
+                }
+            }
+            Self::Sheet => {
+                let way = part(since, Self::SHEET);
+                Look {
+                    opacity: 1. - way,
+                    veil: 1. - way,
+                    up: Self::DOWN * swing(way),
+                    ..Look::STILL
                 }
             }
         }
@@ -188,6 +224,7 @@ impl Stage {
             scale: comes.scale * goes.scale,
             opacity: comes.opacity * goes.opacity,
             veil: comes.veil * goes.veil,
+            up: comes.up.max(goes.up),
         }
     }
 
@@ -213,6 +250,12 @@ impl Stage {
         }
         let goes = self.goes.get().map(|it| kind.goes(now - it));
         (kind.comes(now - came), goes.unwrap_or(Look::STILL))
+    }
+
+    /// Begins anew, for what is still there after it went.
+    pub fn reset(&self) {
+        self.came.set(None);
+        self.goes.set(None);
     }
 
     pub fn goes(&self) -> bool {
@@ -302,6 +345,13 @@ impl Fade {
     }
 }
 
+/// How much is left of a scroll bar that hides itself, since the last move.
+pub(crate) fn bar_left(since: Duration) -> f32 {
+    const STAYS: f32 = 525.;
+    const GOES: f32 = 220.;
+    1. - swing(part(since.saturating_sub(seconds(STAYS)), GOES))
+}
+
 /// How much is left of the room of a button that went out of a capsule.
 pub(crate) fn room_left(since: Duration) -> Option<f32> {
     const LENGTH: f32 = 250.;
@@ -366,6 +416,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_comes_and_goes_as_that_of_the_system() {
+        // How far down it was, of its 32 points.
+        let system = [
+            0., 1., 3., 5., 7., 10., 13., 17., 20., 23., 25., 28., 30., 31.,
+        ];
+        follows(&system, 0.6, 1., |it| 32. - Kind::Sheet.comes(it).up);
+        let system = [31., 28., 25., 23., 19., 16., 13., 10., 7., 5., 2., 1., 0.];
+        follows(&system, 2.4, 1.2, |it| 32. - Kind::Sheet.goes(it).up);
+        assert!(Kind::Sheet.comes(frame(8.)).opacity == 1.);
+        assert!(Kind::Sheet.comes(frame(15.)).is_still());
+    }
+
+    #[test]
     fn a_menu_goes_as_that_of_the_system() {
         let system = [
             0.861, 0.712, 0.553, 0.416, 0.305, 0.219, 0.152, 0.101, 0.063, 0.036, 0.017, 0.005,
@@ -378,6 +441,17 @@ mod tests {
         assert_eq!([lit(30.), lit(90.)], [(1., false), (1., true)]);
         assert!(lit(200.).0 < 1.);
         assert_eq!(chosen.at(Fade::CHOICE), None);
+    }
+
+    #[test]
+    fn a_scroll_bar_goes_as_that_of_the_system() {
+        // Of a knob that takes 116 from the white under it.
+        let left = |millis| bar_left(seconds(millis)) * 116.;
+        for (millis, system) in [(540.8, 113.), (557.4, 107.), (574.1, 99.), (640.8, 53.)] {
+            let own = left(millis);
+            assert!((own - system).abs() < 4., "{millis}: {own}, not {system}");
+        }
+        assert_eq!([left(500.), left(746.)], [116., 0.]);
     }
 
     #[test]

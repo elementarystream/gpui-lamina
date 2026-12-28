@@ -26,6 +26,7 @@ pub mod notice;
 pub mod platform;
 pub mod popover;
 pub mod progress;
+mod scroll;
 pub mod sheet;
 pub mod sign;
 pub mod slider;

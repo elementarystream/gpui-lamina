@@ -16,8 +16,10 @@ use gpui_lamina::{
     HeaderButton, HeaderPanel, HeaderTitle, Icon, IconButton, LinkButton, ListRow, MenuButton,
     Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio, RadioGroup, Row,
     Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea, TextField, Tone, Tooltip,
-    WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, spinner, theme,
+    WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, sheet, spinner,
+    theme,
 };
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Speed {
@@ -630,7 +632,8 @@ impl Gallery {
                 this.say("Closed", cx);
             })
         };
-        let (escape, done) = (close(), close());
+        let escape = Rc::new(close());
+        let done = escape.clone();
         let sound = Row::new("Sound")
             .note("What the machine plays")
             .control(self.switch("sound", cx));
@@ -648,11 +651,17 @@ impl Gallery {
             .width(560.)
             .content(330., content)
             .leading(Button::new("defaults", "Defaults"))
-            .on_dismiss(move |window, cx| escape((), window, cx))
+            .on_dismiss(move |window, cx| {
+                let escape = escape.clone();
+                sheet::leave(window, cx, move |window, cx| escape((), window, cx));
+            })
             .button(
                 Button::new("done", "Done")
                     .primary()
-                    .on_click(move |_, window, cx| done((), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        let done = done.clone();
+                        sheet::leave(window, cx, move |window, cx| done((), window, cx));
+                    }),
             )
     }
 }
