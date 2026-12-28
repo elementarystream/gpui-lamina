@@ -91,6 +91,12 @@ pub fn set_tab_stops(stops: TabStops, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Whether Tab stops at each control now, for the controls that an app draws
+/// itself. With [`TabStops::System`] the user can change that at any time.
+pub fn tabs_to_all(cx: &App) -> bool {
+    TabStops::all(cx)
+}
+
 /// The focus of the control `id`, and whether to show its ring: only when the
 /// keyboard moved it there, not after a press.
 pub fn focus(

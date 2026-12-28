@@ -13,8 +13,8 @@ use gpui_kit::{
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
     Alert, Button, Checkbox, Header, HeaderButton, HeaderPanel, HeaderTab, Icon, IconButton,
-    LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented, Sheet, Slider, Stepper,
-    Switch, TabStops, TextField, set_tab_stops, sheet,
+    LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented, Sheet, Slider, Spinner,
+    Stepper, Switch, TabStops, TextField, set_tab_stops, sheet, tabs_to_all,
 };
 use std::rc::Rc;
 
@@ -128,7 +128,8 @@ impl Render for Page {
                 &self.second,
                 cx.processor(|this: &mut Self, by: i32, _, cx| this.say(format!("step {by}"), cx)),
             ))
-            .child(Notice::new("notice", "Something is wrong"));
+            .child(Notice::new("notice", "Something is wrong"))
+            .child(Spinner::new("work", 14., gpui_lamina::palette(cx).text));
         div()
             .size_full()
             .relative()
@@ -304,7 +305,10 @@ fn what_floats_is_there_and_gone_at_once(cx: &mut TestAppContext) {
 fn tab_stops_where_the_app_wants_it(cx: &mut TestAppContext) {
     let (window, page) = open(cx);
     for (stops, is_field) in [(TabStops::All, false), (TabStops::Fields, true)] {
-        cx.update(|cx| set_tab_stops(stops, cx));
+        cx.update(|cx| {
+            set_tab_stops(stops, cx);
+            assert_eq!(tabs_to_all(cx), !is_field);
+        });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             page.read(cx)

@@ -68,7 +68,7 @@ use gpui as _;
 pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
-pub use control::{TabStops, set_tab_stops};
+pub use control::{TabStops, set_tab_stops, tabs_to_all};
 pub use drawn::draw_all;
 pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
@@ -86,7 +86,7 @@ pub use search::SearchField;
 pub use sheet::Sheet;
 pub use sign::{Badge, StatusDot, Tone};
 pub use slider::Slider;
-pub use spinner::spinner;
+pub use spinner::{Spinner, spinner};
 pub use switch::{PathField, Switch};
 pub use text::{Tooltip, section_label};
 pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
