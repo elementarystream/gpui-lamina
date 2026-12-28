@@ -34,6 +34,7 @@ pub mod switch;
 pub mod text;
 pub mod theme;
 pub mod window_controls;
+pub mod window_frames;
 
 // `gpui-kit` takes any later release; this dependency holds the one it is
 // tested with.
@@ -62,6 +63,7 @@ pub use switch::{PathField, Switch};
 pub use text::{Tooltip, section_label};
 pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
 pub use window_controls::WindowControls;
+pub use window_frames::WindowFrames;
 
 /// Prepares the toolkit and the theme. Call it before a window opens.
 pub fn init(cx: &mut gpui_kit::App) {
