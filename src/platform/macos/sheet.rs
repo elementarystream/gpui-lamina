@@ -8,6 +8,7 @@
 use super::alert::later;
 use super::header::on_screen;
 use super::menu::view_of;
+use super::pointer::Pointer;
 use crate::theme::palette;
 use block2::RcBlock;
 use gpui_kit::{
@@ -159,6 +160,9 @@ struct Inner {
     /// Shows the contents in the sheet.
     picture: Retained<NSView>,
     surface: RefCell<WeakObject<NSWindow>>,
+    /// Keep the look of the pointer over the sheet and over the surface.
+    _pointer: Pointer,
+    pointer: RefCell<Option<Pointer>>,
     taken: RefCell<Option<Taken>>,
     size: Cell<NSSize>,
     /// Where the contents are in the view of the toolkit as of the last frame,
@@ -279,9 +283,12 @@ impl Shown {
         picture.setWantsLayer(true);
         // It stays at the upper left corner.
         picture.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        frame.contentView()?.addSubview(&picture);
+        let contents = frame.contentView()?;
+        contents.addSubview(&picture);
         let inner = Rc::new(Inner {
             cx: window.to_async(cx),
+            _pointer: Pointer::new(contents, &view, mtm),
+            pointer: RefCell::default(),
             view,
             frame,
             picture,
@@ -598,6 +605,12 @@ impl Inner {
         };
         surface.setAlphaValue(0.);
         self.taken.take();
+        // The area goes before another one comes.
+        self.pointer.take();
+        if let Some(contents) = surface.contentView() {
+            let pointer = Pointer::new(contents, &self.view, self.frame.mtm());
+            self.pointer.replace(Some(pointer));
+        }
         self.surface.replace(WeakObject::from_retained(&surface));
         true
     }

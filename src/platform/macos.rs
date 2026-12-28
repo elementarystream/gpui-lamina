@@ -1,6 +1,7 @@
 pub(crate) mod alert;
 pub(crate) mod header;
 pub(crate) mod menu;
+mod pointer;
 pub(crate) mod sheet;
 pub(crate) mod symbol;
 mod veil;
