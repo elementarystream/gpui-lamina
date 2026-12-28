@@ -395,7 +395,7 @@ impl Alert {
             .focus_trap(self.id, focus);
         let radius = RADIUS * look.scale;
         let alert = float(body, Float::Alert, radius, look.opacity, &p);
-        veil(alert, look.veil, &p).into_any_element()
+        veil(alert, look.veil, &p, window, cx).into_any_element()
     }
 }
 

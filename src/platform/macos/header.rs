@@ -5,6 +5,7 @@
 //! cannot be entered twice. So drawing only notes what the header should be,
 //! and [`Inner::sync`] gives it to AppKit on a later turn of the main loop.
 
+use super::veil::{Hole, Veil};
 use super::{menu, symbol};
 use crate::header::{
     Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTab, HeaderTitle, Opens,
@@ -13,12 +14,13 @@ use crate::header::{
 use crate::icons::Icons;
 use crate::menu::{Entry, nth};
 use crate::progress;
+use crate::sheet::Covered;
 use block2::RcBlock;
 use gpui_kit::component::input::{self, InputEvent, InputState};
 use gpui_kit::{
-    App, AssetSource, AsyncWindowContext, Context, Div, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, Keystroke, Pixels, SharedString, Size, Styled as _, WeakFocusHandle,
-    Window, div, point, px,
+    App, AssetSource, AsyncWindowContext, Bounds, Context, Corners, Div, Entity, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, Keystroke, Pixels, SharedString, Size,
+    Styled as _, WeakFocusHandle, Window, div, point, px, size,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -58,6 +60,9 @@ const ROOM_OF_ARROW: f64 = 13.;
 
 /// After this a popover is there for sure. The system needs 0.55 seconds.
 const COMES: Duration = Duration::from_millis(600);
+
+/// The badge of a button, which is in the upper right corner of its glass.
+const BADGE_RADIUS: f64 = 6.;
 
 /// The widest title. A longer one ends in dots.
 const TITLE_WIDTH: f64 = 320.;
@@ -917,6 +922,10 @@ struct Inner {
     /// Whether the window was active when the title was last drawn.
     was_active: Cell<bool>,
     search: Search,
+    /// How much of the veil of a sheet is there, and in which colour.
+    dim: Cell<Option<(f32, Hsla)>>,
+    veil: RefCell<Option<Veil>>,
+    covered: RefCell<Covered>,
 }
 
 /// The search field, whose text and keyboard the editor of the toolkit has to
@@ -947,6 +956,50 @@ pub(crate) struct Bar(Rc<Inner>);
 thread_local! {
     /// The number of toolbars so far.
     static COUNT: Cell<usize> = const { Cell::new(0) };
+    static BARS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Dims the toolbar of a window for a sheet, as long as this is there.
+pub(crate) struct Dim(Weak<Inner>);
+
+impl Dim {
+    pub fn of(window: &Window) -> Option<Self> {
+        let view = menu::view_of(window)?;
+        BARS.with(|all| {
+            let all = all.borrow();
+            let is_it = |it: &&Weak<Inner>| it.upgrade().is_some_and(|it| it.view == view);
+            all.iter().rfind(is_it).cloned().map(Self)
+        })
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Returns what the veil of the toolkit has to leave out.
+    pub fn show(&self, strength: f32, color: Hsla) -> Covered {
+        let Some(inner) = self.0.upgrade() else {
+            return Covered::default();
+        };
+        inner.dim.set(Some((strength, color)));
+        if let Some(veil) = &*inner.veil.borrow() {
+            veil.fade(strength);
+        }
+        inner.sync_later();
+        inner.covered.borrow().clone()
+    }
+}
+
+impl Drop for Dim {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.dim.take();
+            if let Some(veil) = &*inner.veil.borrow() {
+                veil.fade(0.);
+            }
+            inner.sync_later();
+        }
+    }
 }
 
 impl Bar {
@@ -986,6 +1039,14 @@ impl Bar {
                 opens: RefCell::default(),
                 held: RefCell::default(),
             },
+            dim: Cell::default(),
+            veil: RefCell::default(),
+            covered: RefCell::default(),
+        });
+        BARS.with(|all| {
+            let mut all = all.borrow_mut();
+            all.retain(|it| it.strong_count() > 0);
+            all.push(Rc::downgrade(&inner));
         });
         *inner.delegate.ivars().inner.borrow_mut() = Rc::downgrade(&inner);
         // SAFETY: the method takes a notification, and the system forgets an
@@ -1154,7 +1215,8 @@ impl Inner {
         let covered = self.view.frame().size.height - self.window.contentLayoutRect().size.height;
         let height = px(covered.max(0.) as f32);
         let resized = self.height.replace(height) != height;
-        if self.sync_panel() || resized {
+        let is_dimmed = self.sync_veil();
+        if self.sync_panel() || resized || is_dimmed {
             self.redraw();
         }
     }
@@ -1674,6 +1736,103 @@ impl Inner {
     }
 
     /// Whether the place of the panel changed.
+    /// Lays the veil over the toolbar and the title bar, and returns whether it
+    /// covers something else now. As under a sheet of the system, the buttons
+    /// of the window stay as they are, and so do those that work over sheets.
+    fn sync_veil(&self) -> bool {
+        let close = self
+            .window
+            .standardWindowButton(NSWindowButton::CloseButton);
+        // SAFETY: a view is in the window longer than this call.
+        let bar = close.and_then(|it| unsafe { it.superview()?.superview() });
+        let (Some((strength, tone)), Some(bar)) = (self.dim.get(), bar) else {
+            self.veil.take();
+            return self.covered.take() != Covered::default();
+        };
+        let mut veil = self.veil.borrow_mut();
+        // The toolbar goes to another window in full screen.
+        if !veil.as_ref().is_some_and(|it| it.is_over(&bar)) {
+            veil.take();
+        }
+        let veil = veil.get_or_insert_with(|| Veil::new(&bar, color(tone), self.delegate.mtm()));
+        let whole = |it: NSRect| {
+            bar.backingAlignedRect_options(it, NSAlignmentOptions::AlignAllEdgesOutward)
+        };
+        let mut holes = Vec::new();
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            let button = self.window.standardWindowButton(kind);
+            if let Some(button) = button.filter(|it| !it.isHidden()) {
+                let place = bar.convertRect_fromView(button.bounds(), Some(&button));
+                holes.push(Hole {
+                    place: whole(place),
+                    radii: [0.; 4],
+                });
+            }
+        }
+        let wanted = self.wanted();
+        let items = self.toolbar.items();
+        for button in wanted.buttons().filter(|it| it.over_sheets) {
+            let item = items
+                .iter()
+                .find(|it| it.isVisible() && name_of(&it.itemIdentifier()) == button.id);
+            if let Some(view) = item.and_then(|it| Self::button_of(&it, &bar)) {
+                let place = whole(bar.convertRect_fromView(view.bounds(), Some(&view)));
+                let round = place.size.height.min(place.size.width) / 2.;
+                let has_badge = button.badge > 0 || button.marked;
+                let corner = if has_badge { BADGE_RADIUS } else { round };
+                holes.push(Hole {
+                    place,
+                    radii: [round, corner, round, round],
+                });
+            }
+        }
+        let covered = self.covered_by(&bar, &holes);
+        veil.dress(color(tone), holes);
+        veil.fade(strength);
+        *self.covered.borrow_mut() != covered && {
+            *self.covered.borrow_mut() = covered;
+            true
+        }
+    }
+
+    /// The same places in the view of the toolkit.
+    fn covered_by(&self, bar: &NSView, holes: &[Hole]) -> Covered {
+        let (Some(frame), Some(view)) = (bar.window(), on_screen(&self.view)) else {
+            return Covered::default();
+        };
+        let top = view.origin.y + view.size.height;
+        let place = |it: NSRect| {
+            let it = frame.convertRectToScreen(bar.convertRect_toView(it, None));
+            let origin = point(
+                px((it.origin.x - view.origin.x) as f32),
+                px((top - it.origin.y - it.size.height) as f32),
+            );
+            let size = size(px(it.size.width as f32), px(it.size.height as f32));
+            Bounds { origin, size }
+        };
+        Covered {
+            height: place(bar.bounds()).bottom().max(px(0.)),
+            holes: holes
+                .iter()
+                .map(|it| {
+                    let [top_left, top_right, bottom_right, bottom_left] =
+                        it.radii.map(|it| px(it as f32));
+                    let corners = Corners {
+                        top_left,
+                        top_right,
+                        bottom_right,
+                        bottom_left,
+                    };
+                    (place(it.place), corners)
+                })
+                .collect(),
+        }
+    }
+
     fn sync_panel(&self) -> bool {
         // The toolbar goes to another window in full screen, and the popover
         // does not follow it.
@@ -1772,23 +1931,26 @@ impl Inner {
     /// The middle of the button of `item`, from which the popover `frame`
     /// hangs, in the view of the toolkit. None for one in the `»` menu.
     fn middle_of(&self, item: &NSToolbarItem, frame: &NSWindow) -> Option<Pixels> {
-        let button = item.view().or_else(|| {
-            // An item does not tell its button, but that has the same picture,
-            // or the same words.
-            // In full screen it is in another window.
-            let content = frame.parentWindow()?.contentView()?;
-            // SAFETY: a view is in the window longer than this call.
-            let root = unsafe { content.superview() }?;
-            match item.image() {
-                Some(picture) => button_in(&root, &|it| {
-                    it.image().is_some_and(|it| std::ptr::eq(&*it, &*picture))
-                }),
-                None => button_in(&root, &|it| it.title() == item.title()),
-            }
-        })?;
+        // In full screen it is in another window.
+        let content = frame.parentWindow()?.contentView()?;
+        // SAFETY: a view is in the window longer than this call.
+        let root = unsafe { content.superview() }?;
+        let button = Self::button_of(item, &root)?;
         let (button, view) = (on_screen(&button)?, on_screen(&self.view)?);
         let middle = button.origin.x + button.size.width / 2.;
         Some(px((middle - view.origin.x) as f32))
+    }
+
+    /// The view that shows `item`, which is somewhere in `root`.
+    fn button_of(item: &NSToolbarItem, root: &NSView) -> Option<Retained<NSView>> {
+        item.view().or_else(|| match item.image() {
+            // An item does not tell its button, but that has the same picture,
+            // or the same words.
+            Some(picture) => button_in(root, &|it| {
+                it.image().is_some_and(|it| std::ptr::eq(&*it, &*picture))
+            }),
+            None => button_in(root, &|it| it.title() == item.title()),
+        })
     }
 
     fn close(&self, shown: Shown) {
@@ -1967,6 +2129,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         let (window, toolbar) = (self.window.clone(), self.toolbar.clone());
+        let veil = self.veil.take();
         let monitor = self.monitor.take();
         let shown = self.shown.take();
         let (view, was_searching) = (self.view.clone(), self.is_searching());
@@ -1976,6 +2139,7 @@ impl Drop for Inner {
         // As for every change: not while the toolkit is at work.
         self.cx
             .spawn(async move |cx| {
+                drop(veil);
                 if let Some(monitor) = monitor {
                     // SAFETY: it is what AppKit gave for this monitor.
                     unsafe { NSEvent::removeMonitor(&monitor) };

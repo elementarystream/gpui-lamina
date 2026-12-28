@@ -4,6 +4,7 @@
 use crate::baseline::Line;
 use crate::control::{self, Float, cancels};
 use crate::motion::{Kind, Stage};
+use crate::platform::header::Dim;
 use crate::popover::cover;
 use crate::scroll;
 pub use crate::sign::Tone;
@@ -13,10 +14,10 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Deferred, Div, FocusHandle, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, ParentElement as _, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowId,
-    deferred, div, px, relative,
+    AnyElement, App, Bounds, Corners, Deferred, Div, FocusHandle, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, WindowId, deferred, div, px, relative,
 };
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
@@ -333,7 +334,7 @@ impl RenderOnce for Sheet {
             .child(control::float_rim(RADIUS, &p))
             .when(goes, |it| it.child(cover()))
             .focus_trap("sheet", &self.focus);
-        veil(sheet, look.veil, &p)
+        veil(sheet, look.veil, &p, window, cx)
     }
 }
 
@@ -425,9 +426,32 @@ fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut A
         .into_any_element()
 }
 
+/// What a toolbar of the system dims itself: that much of the window from its
+/// upper edge, but for the holes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Covered {
+    pub height: Pixels,
+    pub holes: Vec<(Bounds<Pixels>, Corners<Pixels>)>,
+}
+
 /// Lays a veil over the window and `sheet` in its middle. `strength` is how
 /// much of the veil is there.
-pub(crate) fn veil(sheet: impl IntoElement, strength: f32, p: &Palette) -> Deferred {
+pub(crate) fn veil(
+    sheet: impl IntoElement,
+    strength: f32,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Deferred {
+    let dim = window.use_keyed_state("sheet-dim", cx, |_, _| None::<Dim>);
+    let covered = dim.update(cx, |dim, _| {
+        if !dim.as_ref().is_some_and(Dim::is_there) {
+            *dim = Dim::of(window);
+        }
+        dim.as_ref().map(|it| it.show(strength, p.scrim))
+    });
+    let covered = covered.unwrap_or_default();
+    let cloth = || div().absolute().bg(p.scrim.opacity(strength));
     let veil = div()
         .id("sheet-veil")
         .absolute()
@@ -437,9 +461,17 @@ pub(crate) fn veil(sheet: impl IntoElement, strength: f32, p: &Palette) -> Defer
         .items_center()
         .justify_center()
         .p(px(MARGIN))
-        .bg(p.scrim.opacity(strength))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(cloth().top(covered.height).left_0().right_0().bottom_0())
+        .children(covered.holes.into_iter().map(|(it, corners)| {
+            let place = cloth().left(it.left()).top(it.top());
+            let place = place.w(it.size.width).h(it.size.height);
+            let place = place.rounded_tl(corners.top_left);
+            let place = place.rounded_tr(corners.top_right);
+            let place = place.rounded_br(corners.bottom_right);
+            place.rounded_bl(corners.bottom_left)
+        }))
         .child(sheet);
     deferred(veil).with_priority(1)
 }

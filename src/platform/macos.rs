@@ -2,6 +2,7 @@ pub(crate) mod alert;
 pub(crate) mod header;
 pub(crate) mod menu;
 pub(crate) mod symbol;
+mod veil;
 
 use crate::words::MenuBarWords;
 use gpui_kit::Rgba;
