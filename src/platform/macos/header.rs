@@ -23,8 +23,8 @@ use gpui_kit::{
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
-    AllocAnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class,
-    msg_send, sel,
+    AllocAnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _,
+    define_class, msg_send, sel,
 };
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -936,6 +936,8 @@ struct Search {
     /// Whether the field is on its way to the keyboard, and with which text
     /// that began.
     opens: RefCell<Option<String>>,
+    /// The keys that came in the meantime.
+    held: RefCell<Vec<Retained<NSEvent>>>,
 }
 
 /// The header of one window.
@@ -982,6 +984,7 @@ impl Bar {
                 text: RefCell::default(),
                 is_active: Cell::default(),
                 opens: RefCell::default(),
+                held: RefCell::default(),
             },
         });
         *inner.delegate.ivars().inner.borrow_mut() = Rc::downgrade(&inner);
@@ -1165,14 +1168,19 @@ impl Inner {
         let watch = RcBlock::new(move |event: NonNull<NSEvent>| {
             if let Some(inner) = inner.upgrade() {
                 // SAFETY: AppKit gives an event that lives through the call.
-                inner.pressed(unsafe { event.as_ref() });
+                let it = unsafe { event.as_ref() };
+                if it.r#type() != NSEventType::KeyDown {
+                    inner.pressed(it);
+                } else if inner.hold(it) {
+                    return std::ptr::null_mut();
+                }
             }
             event.as_ptr()
         });
         let presses = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
-        // SAFETY: the block returns the event that it got.
-        let monitor =
-            unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(presses, &watch) };
+        let all = presses | NSEventMask::KeyDown;
+        // SAFETY: the block returns the event that it got, or none.
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(all, &watch) };
         *self.monitor.borrow_mut() = monitor;
     }
 
@@ -1299,9 +1307,7 @@ impl Inner {
                 return;
             }
             if !is_active {
-                *self.search.opens.borrow_mut() = Some(text.to_string());
-                item.beginSearchInteraction();
-                return self.wait_for_field();
+                return self.open_search(&item);
             }
             // SAFETY: the field uses no sender.
             unsafe { field.selectText(None) };
@@ -1314,8 +1320,49 @@ impl Inner {
         }
     }
 
-    /// The field went. If it had the keyboard, no one tells the app or gives
-    /// the keyboard back.
+    /// Lets the field open and get the keyboard.
+    fn open_search(self: &Rc<Self>, item: &NSSearchToolbarItem) {
+        let text = self.search.text.borrow().clone();
+        *self.search.opens.borrow_mut() = Some(text);
+        item.beginSearchInteraction();
+        self.wait_for_field();
+    }
+
+    /// Keeps a key for the field while that is on its way to the keyboard. It
+    /// would be lost, as nothing has the keyboard then. Shortcuts go on.
+    fn hold(self: &Rc<Self>, event: &NSEvent) -> bool {
+        let shortcut = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+        if event.modifierFlags().intersects(shortcut)
+            || event.window(self.window.mtm()).as_ref() != Some(&self.window)
+        {
+            return false;
+        }
+        let (Some(item), (is_wanted, is_ours)) = (self.search_item(), self.search_focus()) else {
+            return false;
+        };
+        let opens = self.search.opens.borrow().is_some();
+        // One that comes after others that wait has to wait, too.
+        let is_there = self.search.held.borrow().is_empty() && self.is_searching();
+        if is_there || !(is_wanted || opens && is_ours) || self.wanted().disabled {
+            return false;
+        }
+        self.search.held.borrow_mut().push(event.retain());
+        if !opens {
+            // The app asked for it since the last frame.
+            self.open_search(&item);
+        }
+        true
+    }
+
+    /// Gives the keys that waited to the field, before all that come next. They
+    /// take the usual way, so that an input method gets them, too.
+    fn release(&self) {
+        let app = NSApplication::sharedApplication(self.window.mtm());
+        for event in self.search.held.take().iter().rev() {
+            app.postEvent_atStart(event, true);
+        }
+    }
+
     /// Follows a field that opens. It gets its editor when it is wide enough,
     /// and one that got it before that can lose it on the way. So it is asked
     /// again once it no longer grows.
@@ -1337,6 +1384,7 @@ impl Inner {
                         break;
                     };
                     if inner.search.opens.borrow().is_none() {
+                        inner.search.held.take();
                         return;
                     }
                     let field = item.searchField();
@@ -1345,11 +1393,15 @@ impl Inner {
                     width = now;
                     let is_active = field.currentEditor().is_some();
                     let is_wanted = inner.is_search_wanted();
-                    if is_active && !is_wanted {
+                    if !is_wanted {
                         // The app gave the keyboard to something else.
-                        inner.window.makeFirstResponder(Some(&inner.view));
+                        inner.search.held.take();
+                        if is_active {
+                            inner.window.makeFirstResponder(Some(&inner.view));
+                        }
                     } else if is_active {
                         inner.follow_keyboard();
+                        inner.release();
                     }
                     if still >= STILL {
                         if is_active || !is_wanted {
@@ -1359,10 +1411,11 @@ impl Inner {
                         inner.search_again(&field);
                     }
                 }
-                if let Some(inner) = inner.upgrade()
-                    && inner.search.opens.take().is_some()
-                {
-                    inner.follow_keyboard();
+                if let Some(inner) = inner.upgrade() {
+                    inner.search.held.take();
+                    if inner.search.opens.take().is_some() {
+                        inner.follow_keyboard();
+                    }
                 }
             })
             .detach();
@@ -1376,12 +1429,20 @@ impl Inner {
 
     /// Whether the field has the keyboard for the toolkit, or is to get it.
     fn is_search_wanted(&self) -> bool {
+        let (is_wanted, is_ours) = self.search_focus();
+        is_wanted || is_ours
+    }
+
+    /// Whether the editor of the toolkit has its keyboard, so that the field is
+    /// to get it, and whether what stands for the field has it.
+    fn search_focus(&self) -> (bool, bool) {
         let input = self.search.input.borrow().clone();
-        let is_focused = self.cx.clone().update(|window, cx| {
+        let focus = self.cx.clone().update(|window, cx| {
             let input = input.map(|it| it.read(cx).focus_handle(cx));
-            self.search.focus.is_focused(window) || input.is_some_and(|it| it.is_focused(window))
+            let is_wanted = input.is_some_and(|it| it.is_focused(window));
+            (is_wanted, self.search.focus.is_focused(window))
         });
-        is_focused.unwrap_or_default()
+        focus.unwrap_or_default()
     }
 
     /// Gives the keyboard to a field that lost it while it opened. What was
@@ -1398,6 +1459,8 @@ impl Inner {
         }
     }
 
+    /// The field went. If it had the keyboard, no one tells the app or gives
+    /// the keyboard back.
     fn lose_search(&self) {
         let input = self.search.input.take();
         self.search.text.borrow_mut().clear();
@@ -1524,7 +1587,9 @@ impl Inner {
             return;
         };
         let is_active = item.searchField().currentEditor().is_some();
-        if !is_active && self.search.opens.borrow().is_some() {
+        // On its way it is not there yet, or the app has given the keyboard to
+        // something else since, which gets it back then.
+        if self.search.opens.borrow().is_some() && !(is_active && self.is_search_wanted()) {
             return;
         }
         let was_active = self.search.is_active.replace(is_active);
