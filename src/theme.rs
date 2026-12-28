@@ -5,10 +5,11 @@
 //! `LAMINA_THEME=light` or `dark` overrides it.
 
 use crate::platform;
+use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
-    App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, WindowAppearance, black, hsla, rgb,
-    white,
+    App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, Styled as _, Window,
+    WindowAppearance, WindowBackgroundAppearance, black, hsla, rgb, white,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,6 +501,44 @@ fn install(theme: Theme, cx: &mut App) {
 
 pub fn theme(cx: &App) -> &Theme {
     cx.global()
+}
+
+/// Lets what is behind a window shine through, blurred, wherever its view
+/// paints no opaque ground, for a sidebar with [`sidebar_ground`]. An app calls
+/// it once for a window that it opened with [`gpui_kit::open_window`]. Only
+/// macOS has it.
+pub fn blur_behind(window: &mut Window, cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+    // The toolkit paints the ground of its theme under the view.
+    if let Some(Some(root)) = window.root::<Root>() {
+        root.update(cx, |root, cx| {
+            root.style().background = Some(gpui_kit::transparent_black().into());
+            cx.notify();
+        });
+    }
+}
+
+/// The ground of a sidebar. In a window with [`blur_behind`] what is behind the
+/// window shines through it, as through those of macOS. It does not where the
+/// user wants less transparency, in a window that is not active, and on other
+/// systems.
+///
+/// The view gives it to the sidebar and to nothing under that, and has a ground
+/// of its own in the rest of the window.
+pub fn sidebar_ground(window: &Window, cx: &App) -> Hsla {
+    let p = palette(cx);
+    if !cfg!(target_os = "macos") || crate::platform::reduce_transparency() {
+        return p.bg_sidebar;
+    }
+    match (window.is_window_active(), p.is_dark()) {
+        (true, false) => hex(0xe3e1e2).opacity(0.914),
+        (true, true) => hex(0x333030).opacity(0.8),
+        (false, false) => hex(0xecebeb),
+        (false, true) => hex(0x373333),
+    }
 }
 
 pub fn palette(cx: &App) -> Palette {
