@@ -30,8 +30,8 @@
 //!   `"header-more"` for what has no room and `"header-search"`.
 
 pub mod alert;
-pub mod around;
-mod baseline;
+mod around;
+pub mod baseline;
 pub mod button;
 pub mod capsule;
 pub mod control;

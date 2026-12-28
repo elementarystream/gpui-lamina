@@ -12,6 +12,7 @@ use gpui_kit::{
     MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, SharedString, Styled as _,
     TestAppContext, Window, WindowHandle, div, point, px, size,
 };
+use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
     Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab,
@@ -221,6 +222,19 @@ fn controls_are_found_by_their_ids(cx: &mut TestAppContext) {
             "button link check true step -1 step 1"
         );
         assert_eq!(window.find("icon").label(), Some("Add"));
+    })
+    .unwrap();
+}
+
+/// An app lines up its own text with that of the controls.
+#[gpui_kit::test]
+fn an_app_can_measure_a_line(cx: &mut TestAppContext) {
+    let (window, _) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        let line = Line::new(gpui_lamina::theme(cx).ui_font(), 13.).relative(1.5);
+        let metrics = line.metrics(window, "Text");
+        assert!((metrics.height - 19.5).abs() < 0.01);
+        assert!(metrics.baseline > 0. && metrics.baseline < metrics.height);
     })
     .unwrap();
 }
