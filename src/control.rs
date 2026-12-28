@@ -314,12 +314,16 @@ pub(crate) fn cancels(key: &Keystroke) -> bool {
 /// The body of a text field, with its ring while it has the keyboard. Its edge
 /// lies outside, as the ring does.
 pub fn field(focused: bool, p: &Palette) -> Div {
+    round_field(RADIUS, focused, p)
+}
+
+pub(crate) fn round_field(radius: f32, focused: bool, p: &Palette) -> Div {
     div()
         .relative()
-        .rounded(px(RADIUS))
+        .rounded(px(radius))
         .bg(p.bg_field)
-        .child(outline(RADIUS, 1., 1., p.field_border))
-        .when(focused, |it| it.child(focus_ring(RADIUS, p)))
+        .child(outline(radius, 1., 1., p.field_border))
+        .when(focused, |it| it.child(focus_ring(radius, p)))
 }
 
 /// What stands out from the ground in the accent colour. AppKit takes the
@@ -384,6 +388,8 @@ const CHOICE_UP: Points = [(1.35, 3.4), (4.18, 0.75), (7.01, 3.4)];
 const CHOICE_DOWN: Points = [(1.35, 6.76), (4.18, 9.47), (7.01, 6.76)];
 const FALLING: Points = [(4.6, 4.6), (7., 7.), (9.4, 9.4)];
 const RISING: Points = [(4.6, 9.4), (7., 7.), (9.4, 4.6)];
+const SMALL_FALLING: Points = [(5., 5.), (7., 7.), (9., 9.)];
+const SMALL_RISING: Points = [(5., 9.), (7., 7.), (9., 5.)];
 const LEVEL: Points = [(3.7, 7.), (7., 7.), (10.3, 7.)];
 const UPRIGHT: Points = [(7., 3.7), (7., 7.), (7., 10.3)];
 const STEP_UP: Points = [(1.4, 7.), (6.2, 2.), (11., 7.)];
@@ -454,6 +460,15 @@ pub(crate) fn down_arrow(color: Hsla) -> impl IntoElement {
 /// The arrow of a title that opens something.
 pub(crate) fn title_arrow(color: Hsla) -> impl IntoElement {
     mark(&[TITLE_DOWN], (8., 4.6), 1.25, color)
+}
+
+/// The cross in the disc of a button that clears a field.
+pub(crate) fn clear_cross(small: bool, color: Hsla) -> impl IntoElement {
+    let lines: &[Points] = match small {
+        true => &[SMALL_FALLING, SMALL_RISING],
+        false => &[FALLING, RISING],
+    };
+    mark(lines, (14., 14.), 1., color)
 }
 
 /// The mark that a button of a window shows while the pointer is near.

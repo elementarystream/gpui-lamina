@@ -25,6 +25,8 @@ pub struct Words {
     pub decrease: SharedString,
     /// The button of a [`crate::PathField`] with this label.
     pub choose: SharedString,
+    /// The button that clears a [`crate::SearchField`].
+    pub clear: SharedString,
     /// The three of [`crate::WindowControls`], for a screen reader.
     pub close: SharedString,
     pub minimize: SharedString,
@@ -64,6 +66,7 @@ impl Default for Words {
             increase: "Increase: {}".into(),
             decrease: "Decrease: {}".into(),
             choose: "Choose: {}".into(),
+            clear: "Clear".into(),
             close: "Close".into(),
             minimize: "Minimise".into(),
             zoom: "Zoom".into(),

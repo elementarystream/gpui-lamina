@@ -230,6 +230,9 @@ pub(crate) enum Spot {
     /// A row of a list.
     List,
     Bar,
+    /// In a search field, and in a small one.
+    Field,
+    SmallField,
 }
 
 impl Spot {
@@ -240,12 +243,17 @@ impl Spot {
             Self::Button => 14.,
             Self::List => 18.,
             Self::Bar => 19.,
+            Self::Field => 14.5,
+            Self::SmallField => 12.,
         }
     }
 }
 
 /// Whether the symbols of the system stand in for the icons.
-fn has_symbols() -> bool {
+pub(crate) fn has_symbols() -> bool {
+    if cfg!(not(target_os = "macos")) {
+        return false;
+    }
     static ASKED: OnceLock<bool> = OnceLock::new();
     // Asked for each icon of each frame.
     !*ASKED.get_or_init(|| is_drawn("LAMINA_ICONS"))

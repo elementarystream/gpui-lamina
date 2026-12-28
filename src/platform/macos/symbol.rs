@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const POINTS: f64 = 13.;
+const SMALL_POINTS: f64 = 11.;
 
 type Key = (String, Spot, [u8; 4], u32);
 
@@ -43,15 +44,18 @@ fn symbol(name: &str, spot: Spot) -> Option<Retained<NSImage>> {
     let weight = unsafe {
         match spot {
             Spot::Bar | Spot::Menu => NSFontWeightMedium,
-            Spot::Button | Spot::List => NSFontWeightRegular,
+            Spot::Button | Spot::List | Spot::Field | Spot::SmallField => NSFontWeightRegular,
         }
     };
     let look = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
-        POINTS,
+        match spot {
+            Spot::SmallField => SMALL_POINTS,
+            _ => POINTS,
+        },
         weight,
         match spot {
             Spot::Menu => NSImageSymbolScale::Small,
-            Spot::Button => NSImageSymbolScale::Medium,
+            Spot::Button | Spot::Field | Spot::SmallField => NSImageSymbolScale::Medium,
             Spot::List | Spot::Bar => NSImageSymbolScale::Large,
         },
     );
@@ -128,7 +132,7 @@ fn paint(image: &NSImage, spot: Spot, [r, g, b, a]: [u8; 4], scale: f32) -> Opti
     );
     let alone = match spot {
         Spot::Button => alone(image, width.ceil()),
-        Spot::Menu | Spot::List | Spot::Bar => width,
+        _ => width,
     };
     Some(Symbol {
         picture: Arc::new(RenderImage::new(vec![image::Frame::new(picture)])),

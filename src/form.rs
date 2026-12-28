@@ -24,6 +24,9 @@ pub(crate) type Change<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 const TOGGLE_GAP: f32 = 6.;
 /// The height of a line in a text field.
 const LINE: f32 = 16.;
+/// Those of a small one.
+const SMALL_HEIGHT: f32 = 22.;
+const SMALL_LINE: f32 = 14.;
 
 /// A check box or a radio button before its label, in line with its capitals,
 /// and a dimmed note under the label.
@@ -32,7 +35,7 @@ fn toggle_row(
     (round, on, disabled): (bool, bool, bool),
     (focus, ring): (FocusHandle, bool),
     label: SharedString,
-    note: Option<SharedString>,
+    (note, is_mono): (Option<SharedString>, bool),
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
@@ -87,7 +90,10 @@ fn toggle_row(
                         div()
                             .text_size(px(size::CAPTION))
                             .text_color(p.text3)
-                            .child(keep_words(&note)),
+                            .map(|it| match is_mono {
+                                true => it.font(theme(cx).mono_font()).child(note),
+                                false => it.child(keep_words(&note)),
+                            }),
                     )
                 }),
         )
@@ -136,12 +142,20 @@ impl RenderOnce for Checkbox {
         let on = self.on;
         let shape = (false, on, self.disabled);
         let focus = control::focus(self.id.clone(), !self.disabled, window, cx);
-        toggle_row(self.id, shape, focus, self.label, self.note, window, cx)
-            .role(Role::CheckBox)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .when_some(self.change.filter(|_| !self.disabled), |it, change| {
-                it.on_click(move |_, window, cx| change(!on, window, cx))
-            })
+        toggle_row(
+            self.id,
+            shape,
+            focus,
+            self.label,
+            (self.note, false),
+            window,
+            cx,
+        )
+        .role(Role::CheckBox)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .when_some(self.change.filter(|_| !self.disabled), |it, change| {
+            it.on_click(move |_, window, cx| change(!on, window, cx))
+        })
     }
 }
 
@@ -191,12 +205,20 @@ impl RenderOnce for Radio {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shape = (true, self.on, self.disabled);
         let focus = control::focus(self.id.clone(), !self.disabled, window, cx);
-        toggle_row(self.id, shape, focus, self.label, self.note, window, cx)
-            .role(Role::RadioButton)
-            .aria_selected(self.on)
-            .when_some(self.choose.filter(|_| !self.disabled), |it, choose| {
-                it.on_click(move |_, window, cx| choose(window, cx))
-            })
+        toggle_row(
+            self.id,
+            shape,
+            focus,
+            self.label,
+            (self.note, false),
+            window,
+            cx,
+        )
+        .role(Role::RadioButton)
+        .aria_selected(self.on)
+        .when_some(self.choose.filter(|_| !self.disabled), |it, choose| {
+            it.on_click(move |_, window, cx| choose(window, cx))
+        })
     }
 }
 
@@ -238,6 +260,12 @@ macro_rules! chooser {
             // Only a segmented control has it.
             #[allow(dead_code)]
             is_even: bool,
+            // Only a radio group has it.
+            #[allow(dead_code)]
+            is_mono: bool,
+            // Only a pop-up button has it.
+            #[allow(dead_code)]
+            width: Option<f32>,
             change: Change<T>,
         }
 
@@ -257,6 +285,8 @@ macro_rules! chooser {
                     chosen,
                     disabled: false,
                     is_even: false,
+                    is_mono: false,
+                    width: None,
                     change: Rc::new(change),
                 }
             }
@@ -273,6 +303,23 @@ impl<T: Copy + PartialEq + 'static> Segmented<T> {
     /// Fills the width of its parent with segments of the same width.
     pub fn even(mut self) -> Self {
         self.is_even = true;
+        self
+    }
+}
+
+impl<T: Copy + PartialEq + 'static> RadioGroup<T> {
+    /// Shows the notes in the font of code, as for paths or the fingerprints of
+    /// keys. They break anywhere then.
+    pub fn mono_notes(mut self) -> Self {
+        self.is_mono = true;
+        self
+    }
+}
+
+impl<T: Copy + PartialEq + 'static> PopupButton<T> {
+    /// A width in points; otherwise it has room for the widest of its choices.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 }
@@ -322,13 +369,14 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for RadioGroup<T> {
         for (index, choice) in self.choices.into_iter().enumerate() {
             let on = choice.value == self.chosen;
             let change = self.change.clone();
+            let note = (choice.note, self.is_mono);
             let shape = (true, on, self.disabled);
             let id = ElementId::from((self.id.clone(), index));
             let takes_tab = !self.disabled && index == stop;
             let focus = control::focus(id.clone(), takes_tab, window, cx);
             keys.push((choice.value, focus.0.clone()));
             group = group.child(
-                toggle_row(id, shape, focus, choice.label, choice.note, window, cx)
+                toggle_row(id, shape, focus, choice.label, note, window, cx)
                     .role(Role::RadioButton)
                     .aria_selected(on)
                     .when(!self.disabled, |it| {
@@ -449,6 +497,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for PopupButton<T> {
         MenuButton::new(self.id, face, entries.collect::<Vec<_>>())
             .spoken(self.label)
             .disabled(self.disabled)
+            .width_or_not(self.width)
             .choice()
     }
 }
@@ -481,7 +530,12 @@ fn fixed_text(
 }
 
 /// Selects the text of a field when the keyboard comes to it, as AppKit does.
-fn select_on_entry(input: &Entity<InputState>, focused: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn select_on_entry(
+    input: &Entity<InputState>,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let key = ("entry", input.entity_id());
     let had = window.use_keyed_state(key, cx, |_, _| Rc::new(Cell::new(false)));
     let had = had.read(cx).replace(focused);
@@ -499,6 +553,7 @@ pub struct TextField {
     input: Entity<InputState>,
     label: SharedString,
     width: Option<f32>,
+    is_small: bool,
     is_mono: bool,
     is_wrong: bool,
     disabled: bool,
@@ -511,10 +566,17 @@ impl TextField {
             input: input.clone(),
             label: label.into(),
             width: None,
+            is_small: false,
             is_mono: false,
             is_wrong: false,
             disabled: false,
         }
+    }
+
+    /// With the small text of AppKit.
+    pub fn small(mut self) -> Self {
+        self.is_small = true;
+        self
     }
 
     /// In the font of code, as for an address or a path.
@@ -546,6 +608,10 @@ impl RenderOnce for TextField {
         let p = palette(cx);
         let focused = !self.disabled && self.input.focus_handle(cx).is_focused(window);
         select_on_entry(&self.input, focused, window, cx);
+        let (height, text_size, line) = match self.is_small {
+            true => (SMALL_HEIGHT, size::CAPTION, SMALL_LINE),
+            false => (control::HEIGHT, size::BASE, LINE),
+        };
         let text = match self.disabled {
             true => {
                 let input = self.input.read(cx);
@@ -553,12 +619,14 @@ impl RenderOnce for TextField {
                 let shown = (input.value(), look.placeholder().clone(), look.is_masked());
                 fixed_text(self.input.entity_id(), self.label, shown, &p)
                     .whitespace_nowrap()
+                    .text_size(px(text_size))
+                    .line_height(px(line))
                     .into_any_element()
             }
             false => Input::new(&self.input)
                 .appearance(false)
-                .text_size(px(size::BASE))
-                .line_height(px(LINE))
+                .text_size(px(text_size))
+                .line_height(px(line))
                 .text_color(p.control_text)
                 .px(px(4.))
                 .aria_label(self.label)
@@ -569,7 +637,7 @@ impl RenderOnce for TextField {
                 it.child(control::wrong_edge(control::RADIUS, &p))
             })
             .when(self.is_mono, |it| it.font(theme(cx).mono_font()))
-            .h(px(control::HEIGHT))
+            .h(px(height))
             .flex()
             .items_center()
             .px(px(2.))
@@ -649,6 +717,7 @@ pub struct Stepper {
     input: Entity<InputState>,
     /// Whether it can go down and up.
     ends: (bool, bool),
+    width: f32,
     disabled: bool,
     step: Change<i32>,
 }
@@ -665,6 +734,7 @@ impl Stepper {
             label: label.into(),
             input: input.clone(),
             ends: (true, true),
+            width: 64.,
             disabled: false,
             step: Rc::new(step),
         }
@@ -672,6 +742,12 @@ impl Stepper {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The width of the field in points, without the arrows.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
         self
     }
 
@@ -732,7 +808,7 @@ impl RenderOnce for Stepper {
             .gap(px(6.))
             .child(
                 TextField::new(&self.input, self.label)
-                    .width(64.)
+                    .width(self.width)
                     .disabled(self.disabled),
             )
             .child(arrows)

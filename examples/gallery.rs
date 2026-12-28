@@ -15,9 +15,9 @@ use gpui_lamina::{
     Alert, Badge, Button, Capsule, CapsuleButton, Checkbox, Entry, Floating, Glyph, Group, Header,
     HeaderButton, HeaderPanel, HeaderTitle, Icon, IconButton, LinkButton, ListRow, MenuButton,
     Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio, RadioGroup, Row,
-    Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea, TextField, Tone, Tooltip,
-    WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, sheet, spinner,
-    theme,
+    SearchField, Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea, TextField, Tone,
+    Tooltip, WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, sheet,
+    spinner, theme,
 };
 use std::rc::Rc;
 
@@ -51,6 +51,7 @@ struct Gallery {
     folder: Entity<InputState>,
     copy: Entity<InputState>,
     name: Entity<InputState>,
+    search: Entity<InputState>,
     fixed: Entity<InputState>,
     path: Entity<InputState>,
     notes: Entity<TextareaState>,
@@ -80,6 +81,7 @@ impl Gallery {
             folder: cx.new(|cx| InputState::new(window, cx).placeholder("Folder")),
             copy: cx.new(|cx| InputState::new(window, cx).default_value("Example copy")),
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             fixed: cx.new(|cx| InputState::new(window, cx).default_value("Fixed")),
             notes: cx
                 .new(|cx| TextareaState::new(window, cx).default_value("First line\nSecond line")),
@@ -462,6 +464,10 @@ impl Gallery {
                         .width(80.)
                         .disabled(true),
                 )
+                .into_any_element(),
+            row("Small fields")
+                .child(TextField::new(&self.name, "Name").width(110.).small())
+                .child(SearchField::new(&self.search, "Search").width(130.).small())
                 .into_any_element(),
             row("Stepper")
                 .child(Stepper::new(
