@@ -2,7 +2,8 @@
 //!
 //! An app describes the header once. From macOS 26 on the system draws it as
 //! a toolbar of Liquid Glass; elsewhere GPUI draws one with the same measures.
-//! `LAMINA_HEADER=drawn` chooses the second one on every system.
+//! `LAMINA_HEADER=drawn` or [`crate::draw_all`] chooses the second one on every
+//! system.
 //!
 //! The window needs the title bar of [`Header::title_bar`], and the header
 //! goes to the top of its contents.
@@ -13,6 +14,7 @@ mod panel;
 mod same;
 
 use crate::Glyph;
+use crate::drawn::is_drawn;
 use crate::menu::Entry;
 use crate::platform;
 use crate::progress::Ring;
@@ -32,7 +34,7 @@ pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Whether the system draws the header.
 pub fn is_native() -> bool {
-    platform::header::available() && std::env::var("LAMINA_HEADER").map_or(true, |it| it != "drawn")
+    platform::header::available() && !is_drawn("LAMINA_HEADER")
 }
 
 /// What a press opens or does. A menu goes before an action.

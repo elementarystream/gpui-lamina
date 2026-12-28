@@ -1,9 +1,11 @@
 //! Alerts: a short question or message over a window, which waits for the
 //! answer. macOS shows its own; elsewhere GPUI draws one with the same
-//! measures. `LAMINA_ALERT=drawn` chooses the second one on every system.
+//! measures. `LAMINA_ALERT=drawn` or [`crate::draw_all`] chooses the second one
+//! on every system.
 
 use crate::Button;
 use crate::control::{self, Float, float};
+use crate::drawn::is_drawn;
 use crate::menu::Action;
 use crate::motion::{Kind as Way, Look};
 use crate::platform;
@@ -44,7 +46,7 @@ const LEAST_BUTTON: f32 = 91.;
 
 /// Whether the system shows the alerts.
 pub fn is_native() -> bool {
-    cfg!(target_os = "macos") && std::env::var("LAMINA_ALERT").map_or(true, |it| it != "drawn")
+    cfg!(target_os = "macos") && !is_drawn("LAMINA_ALERT")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

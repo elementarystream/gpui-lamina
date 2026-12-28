@@ -2,6 +2,7 @@
 //! own; elsewhere GPUI draws them.
 
 use crate::control::{self, Float, bezel, focus_ring};
+use crate::drawn::is_drawn;
 use crate::icons::{self, Spot};
 use crate::motion::Fade;
 use crate::platform;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// Whether the system shows the menus.
 pub fn is_native() -> bool {
-    cfg!(target_os = "macos") && std::env::var("LAMINA_MENU").map_or(true, |it| it != "drawn")
+    cfg!(target_os = "macos") && !is_drawn("LAMINA_MENU")
 }
 
 pub(crate) type Action = Rc<dyn Fn(&mut Window, &mut App)>;

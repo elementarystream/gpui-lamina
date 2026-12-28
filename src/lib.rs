@@ -12,6 +12,7 @@ pub mod baseline;
 pub mod button;
 pub mod capsule;
 pub mod control;
+mod drawn;
 pub mod form;
 pub mod group;
 pub mod header;
@@ -44,6 +45,7 @@ pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
 pub use form::{
+pub use drawn::draw_all;
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
 };
 pub use group::{Group, Row};

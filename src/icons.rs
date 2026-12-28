@@ -2,6 +2,7 @@
 //! which the toolkit carries. An app adds others with [`Icons::and`] and names
 //! them with [`Glyph::new`].
 
+use crate::drawn::is_drawn;
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{
     AnyElement, AssetSource, Hsla, IntoElement as _, ParentElement as _, Pixels, Point,
@@ -245,8 +246,9 @@ impl Spot {
 
 /// Whether the symbols of the system stand in for the icons.
 fn has_symbols() -> bool {
-    static DRAWN: OnceLock<bool> = OnceLock::new();
-    !DRAWN.get_or_init(|| std::env::var("LAMINA_ICONS").is_ok_and(|it| it == "drawn"))
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    // Asked for each icon of each frame.
+    !*ASKED.get_or_init(|| is_drawn("LAMINA_ICONS"))
 }
 
 /// The icon of a control: the symbol of the system where it has one, else the
