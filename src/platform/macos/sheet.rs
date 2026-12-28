@@ -10,11 +10,12 @@ use crate::theme::palette;
 use block2::RcBlock;
 use gpui_kit::{App, AsyncWindowContext, Pixels, Point, SharedString, Size, Window, point, px};
 use objc2::rc::{Retained, Weak as WeakObject};
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSView, NSWindow, NSWindowDidEndSheetNotification, NSWindowOrderingMode,
+    NSBackingStoreType, NSView, NSWindow, NSWindowDidBecomeKeyNotification,
+    NSWindowDidEndSheetNotification, NSWindowDidResignKeyNotification, NSWindowOrderingMode,
     NSWindowStyleMask, NSWindowTitleVisibility, NSWindowWillBeginSheetNotification,
 };
 use objc2_foundation::{
@@ -42,8 +43,35 @@ define_class!(
         fn can_become_main(&self) -> bool {
             false
         }
+
+        /// By this AppKit chooses the shadow, which is smaller for a window
+        /// without the keyboard. It has no public name; without it the shadow
+        /// would always be the smaller one.
+        #[unsafe(method(_hasActiveAppearanceIgnoringKeyFocus))]
+        fn looks_active(&self) -> bool {
+            self.is_active()
+        }
     }
 );
+
+impl Frame {
+    /// Whether the window under it or a sheet of that has the keyboard, as one
+    /// of AppKit would have it or be under the one that has.
+    fn is_active(&self) -> bool {
+        self.sheetParent().is_some_and(has_keyboard)
+    }
+}
+
+/// Whether the window, one that it is a sheet of, or one of its sheets has the
+/// keyboard.
+fn has_keyboard(window: Retained<NSWindow>) -> bool {
+    let mut lowest = window;
+    while let Some(parent) = lowest.sheetParent() {
+        lowest = parent;
+    }
+    let mut all = std::iter::successors(Some(lowest), |it| it.attachedSheet());
+    all.any(|it| it.isKeyWindow())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -65,6 +93,8 @@ struct Inner {
     surface: RefCell<WeakObject<NSWindow>>,
     size: Cell<NSSize>,
     step: Cell<Step>,
+    /// Whether the shadow is that of an active window.
+    is_active: Cell<bool>,
     /// What is taken from the surface while there is another sheet above.
     taken: RefCell<Option<Taken>>,
     observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
@@ -159,6 +189,7 @@ impl Shown {
             surface: RefCell::default(),
             size: Cell::new(NSSize::ZERO),
             step: Cell::new(Step::New),
+            is_active: Cell::new(false),
             taken: RefCell::default(),
             observers: RefCell::default(),
         });
@@ -257,10 +288,10 @@ impl Shown {
 }
 
 impl Inner {
-    /// Follows what is above the sheet.
+    /// Follows what is above the sheet, and where the keyboard goes.
     fn watch(self: &Rc<Self>) {
         let center = NSNotificationCenter::defaultCenter();
-        let on = |name: &NSNotificationName, act: fn(&Self)| {
+        let on = |name: &NSNotificationName, of: Option<&AnyObject>, act: fn(&Rc<Self>)| {
             let inner = Rc::downgrade(self);
             let block = RcBlock::new(move |_: NonNull<NSNotification>| {
                 if let Some(inner) = inner.upgrade() {
@@ -270,23 +301,39 @@ impl Inner {
             // SAFETY: AppKit tells of its windows on this thread, on which the
             // block stays.
             unsafe {
-                center.addObserverForName_object_queue_usingBlock(
-                    Some(name),
-                    Some(&self.frame),
-                    None,
-                    &block,
-                )
+                center.addObserverForName_object_queue_usingBlock(Some(name), of, None, &block)
             }
         };
-        // SAFETY: both names are constants of AppKit.
-        let (begins, ends) = unsafe {
-            (
-                NSWindowWillBeginSheetNotification,
-                NSWindowDidEndSheetNotification,
-            )
+        let own: Option<&AnyObject> = Some(&self.frame);
+        // SAFETY: the names are constants of AppKit.
+        let all = unsafe {
+            vec![
+                on(NSWindowWillBeginSheetNotification, own, |it| it.cover()),
+                on(NSWindowDidEndSheetNotification, own, |it| it.uncover()),
+                on(NSWindowDidBecomeKeyNotification, None, Self::shade_later),
+                on(NSWindowDidResignKeyNotification, None, Self::shade_later),
+            ]
         };
-        let all = vec![on(begins, Self::cover), on(ends, Self::uncover)];
         *self.observers.borrow_mut() = all;
+    }
+
+    /// One window loses the keyboard before another one gets it.
+    fn shade_later(self: &Rc<Self>) {
+        let inner = Rc::downgrade(self);
+        later(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.shade();
+            }
+        });
+    }
+
+    /// Lets the system choose the shadow again if it is to be another one.
+    fn shade(&self) {
+        let is_active = self.frame.is_active();
+        if self.step.get() == Step::Open && self.is_active.replace(is_active) != is_active {
+            self.frame.setHasShadow(false);
+            self.frame.setHasShadow(true);
+        }
     }
 
     fn cover(&self) {
@@ -388,9 +435,11 @@ impl Inner {
         }
         surface.setAlphaValue(1.);
         // It is back once the sheet is in its place.
+        self.is_active.set(has_keyboard(window.clone()));
         topmost(window).beginSheet_completionHandler(&self.frame, None);
         if self.step.get() == Step::Comes {
             self.step.set(Step::Open);
+            self.shade();
         }
         self.redraw();
     }
