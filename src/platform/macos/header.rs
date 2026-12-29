@@ -8,8 +8,8 @@
 use super::veil::Veil;
 use super::{color, menu, symbol};
 use crate::header::{
-    Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTab, HeaderTitle, Opens,
-    PanelSpot, Start, TABS_HEIGHT, TITLE,
+    Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderSegments, HeaderTab,
+    HeaderTitle, Opens, PanelSpot, Start, TABS_HEIGHT, TITLE,
 };
 use crate::icons::Icons;
 use crate::menu::{Entry, nth};
@@ -50,6 +50,8 @@ const ROOM: &str = "room:";
 /// A button that is on or off.
 const TOGGLE: &str = "toggle:";
 const TAB: &str = "tab:";
+/// Buttons in one control.
+const SEGMENTS: &str = "segments:";
 /// The search field.
 const SEARCH: &str = "header-search";
 /// The button that hides the sidebar, which is one of the system.
@@ -111,6 +113,15 @@ fn identifiers(header: &Header) -> Vec<String> {
         names.push(title_identifier(title));
     }
     names.push(STRETCH.into());
+    if let Some(it) = &header.middle {
+        names.extend([format!("{SEGMENTS}{}", it.id), STRETCH.into()]);
+    }
+    if let Some(it) = &header.segments {
+        names.push(format!("{SEGMENTS}{}", it.id));
+        if !header.groups.is_empty() || header.search.is_some() {
+            names.push(SPACE.into());
+        }
+    }
     for (index, buttons) in header.groups.iter().enumerate() {
         if index > 0 {
             names.push(SPACE.into());
@@ -135,9 +146,16 @@ fn title_identifier(title: &HeaderTitle) -> String {
     }
 }
 
+fn choose(view: &NSSegmentedControl, segments: &HeaderSegments) {
+    let chosen = segments.chosen_at().map_or(-1, |it| it as isize);
+    if segments.chosen.is_some() && view.selectedSegment() != chosen {
+        view.setSelectedSegment(chosen);
+    }
+}
+
 fn name_of(identifier: &NSString) -> SharedString {
     let identifier = identifier.to_string();
-    let kinds = [PRESS, MENU, ROOM, TOGGLE, TAB];
+    let kinds = [PRESS, MENU, ROOM, TOGGLE, TAB, SEGMENTS];
     let name = kinds.iter().find_map(|it| identifier.strip_prefix(it));
     name.unwrap_or(&identifier).to_string().into()
 }
@@ -298,6 +316,19 @@ define_class!(
         fn press_view(&self, button: &NSButton) {
             if let (Some(inner), Some(name)) = (self.inner(), button.identifier()) {
                 inner.press(&name_of(&name));
+            }
+        }
+
+        #[unsafe(method(pressSegment:))]
+        fn press_segment(&self, view: &NSSegmentedControl) {
+            let (Some(inner), Some(name)) = (self.inner(), view.identifier()) else {
+                return;
+            };
+            let (header, name) = (inner.wanted(), name_of(&name));
+            let segments = header.all_segments().find(|it| it.id == name);
+            let index = usize::try_from(view.selectedSegment()).ok();
+            if let Some(part) = segments.zip(index).and_then(|(it, at)| it.parts.get(at)) {
+                inner.press(&part.id);
             }
         }
 
@@ -524,6 +555,26 @@ impl Delegate {
             Self::dress_search(&item, header.search.as_ref()?, header.disabled);
             return Some(item.into_super());
         }
+        if let Some(segments) = header.all_segments().find(|it| it.id == name) {
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
+            let view = NSSegmentedControl::new(mtm);
+            view.setTrackingMode(match segments.chosen {
+                Some(_) => NSSegmentSwitchTracking::SelectOne,
+                None => NSSegmentSwitchTracking::Momentary,
+            });
+            view.setSegmentCount(segments.parts.len() as isize);
+            view.setIdentifier(Some(identifier));
+            // SAFETY: as for the other items; `pressSegment:` expects one of
+            // these.
+            unsafe {
+                view.setTarget(Some(self));
+                view.setAction(Some(sel!(pressSegment:)));
+            }
+            item.setView(Some(&view));
+            item.setAutovalidates(false);
+            self.dress_segments(&item, segments, header.disabled);
+            return Some(item);
+        }
         if let Some(tabs) = &header.tabs {
             let tab = tabs.all.iter().find(|it| it.id == name)?;
             let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
@@ -669,6 +720,46 @@ impl Delegate {
             }
         }
         entry
+    }
+
+    fn dress_segments(&self, item: &NSToolbarItem, segments: &HeaderSegments, disabled: bool) {
+        let view = item.view().and_then(|it| it.downcast().ok());
+        let (Some(view), Some(inner)) = (view, self.inner()) else {
+            return;
+        };
+        let view: Retained<NSSegmentedControl> = view;
+        let label = NSString::from_str(&segments.label);
+        item.setLabel(&label);
+        item.setEnabled(!disabled);
+        view.setAccessibilityLabel(Some(&label));
+        // For the `»` menu.
+        let menu = NSMenu::new(self.mtm());
+        menu.setAutoenablesItems(false);
+        for (at, part) in segments.parts.iter().enumerate() {
+            let is_off = part.is_off(disabled);
+            let name = NSString::from_str(&part.label);
+            let entry = self.entry(&part.id, &name, is_off);
+            if segments.chosen.as_ref() == Some(&part.id) {
+                entry.setState(NSControlStateValueOn);
+            }
+            menu.addItem(&entry);
+            let at = at as isize;
+            let image = part.icon.as_ref();
+            let image = image.and_then(|it| symbol::image(it, &part.label, 18., &*inner.assets));
+            view.setImage_forSegment(image.as_deref(), at);
+            let has_words = part.worded || image.is_none();
+            view.setLabel_forSegment(if has_words { &name } else { ns_string!("") }, at);
+            view.setEnabled_forSegment(!is_off, at);
+            let tip = (!has_words || part.tip.is_some()).then(|| part.tooltip());
+            let tip = tip.map(|it| NSString::from_str(&it));
+            view.setToolTip_forSegment(tip.as_deref(), at);
+        }
+        choose(&view, segments);
+        let all = NSMenuItem::new(self.mtm());
+        all.setTitle(&label);
+        all.setEnabled(!disabled);
+        all.setSubmenu(Some(&menu));
+        item.setMenuFormRepresentation(Some(&all));
     }
 
     fn dress_tab(&self, item: &NSToolbarItem, tab: &HeaderTab, disabled: bool) {
@@ -1322,10 +1413,13 @@ impl Inner {
 
     fn centre(&self, wanted: &Header) {
         let title = wanted.title.as_ref().filter(|it| it.centered);
-        let middle = match title.filter(|_| wanted.tabs.is_none()) {
-            Some(it) => NSSet::from_retained_slice(&[NSString::from_str(&title_identifier(it))]),
-            None => NSSet::new(),
+        let middle = match (&wanted.middle, title) {
+            _ if wanted.tabs.is_some() => None,
+            (Some(it), _) => Some(format!("{SEGMENTS}{}", it.id)),
+            (None, title) => title.map(title_identifier),
         };
+        let middle = middle.map(|it| NSString::from_str(&it));
+        let middle = NSSet::from_retained_slice(middle.as_slice());
         self.toolbar.setCenteredItemIdentifiers(&middle);
     }
 
@@ -1359,6 +1453,12 @@ impl Inner {
             let identifier = item.itemIdentifier().to_string();
             if identifier == SIDEBAR {
                 Delegate::dress_sidebar(&item, wanted);
+            }
+            if let Some(name) = identifier.strip_prefix(SEGMENTS)
+                && let Some(segments) = wanted.all_segments().find(|it| it.id == name)
+                && let Some(view) = item.view().and_then(|it| it.downcast().ok())
+            {
+                choose(&view, segments);
             }
             let Some(name) = identifier.strip_prefix(TOGGLE) else {
                 continue;
@@ -1787,6 +1887,14 @@ impl Inner {
                 (&wanted.search, item.downcast_ref::<NSSearchToolbarItem>())
             {
                 Delegate::dress_search(item, search, wanted.disabled);
+                continue;
+            }
+            if let Some(segments) = wanted.all_segments().find(|it| it.id == name) {
+                let old = built.all_segments().find(|it| it.id == name);
+                if all || !old.is_some_and(|it| it.looks_like(segments)) {
+                    self.delegate
+                        .dress_segments(&item, segments, wanted.disabled);
+                }
                 continue;
             }
             let Some(button) = wanted.buttons().find(|it| it.id == name) else {

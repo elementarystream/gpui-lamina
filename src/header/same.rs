@@ -1,12 +1,17 @@
 //! What changed from one header to the next. Only a header of the system
 //! needs to know: a drawn one is drawn again.
 
-use super::{Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, Tabs};
+use super::{Header, HeaderButton, HeaderSearch, HeaderSegments, HeaderTitle, Opens, Tabs};
 use crate::menu::{Entry, Kind};
 
 impl Header {
     pub(crate) fn buttons(&self) -> impl Iterator<Item = &HeaderButton> {
-        self.leading.iter().chain(&self.groups).flatten()
+        let segments = self.all_segments().flat_map(|it| &it.parts);
+        self.leading
+            .iter()
+            .chain(&self.groups)
+            .flatten()
+            .chain(segments)
     }
 
     /// Whether both have the same buttons in the same places.
@@ -27,6 +32,10 @@ impl Header {
             let title = it.title.as_ref();
             title.map(|it| (it.opens.is_none(), it.opens.menu.is_some(), it.centered))
         };
+        let segments = |it: &Option<HeaderSegments>| {
+            let it = it.as_ref();
+            it.map(|it| (it.id.clone(), it.parts.len(), it.chosen.is_some()))
+        };
         let tabs = |it: &Self| -> Option<Vec<_>> {
             let tabs = it.tabs.as_ref();
             tabs.map(|it| it.all.iter().map(|it| it.id.clone()).collect())
@@ -35,6 +44,8 @@ impl Header {
             && same(&self.groups, &other.groups)
             && self.start.kind() == other.start.kind()
             && title(self) == title(other)
+            && segments(&self.middle) == segments(&other.middle)
+            && segments(&self.segments) == segments(&other.segments)
             && self.search.is_some() == other.search.is_some()
             && tabs(self) == tabs(other)
     }
@@ -46,6 +57,10 @@ impl Header {
             && self
                 .buttons()
                 .zip(other.buttons())
+                .all(|(a, b)| a.looks_like(b))
+            && self
+                .all_segments()
+                .zip(other.all_segments())
                 .all(|(a, b)| a.looks_like(b))
             && match (&self.title, &other.title) {
                 (Some(a), Some(b)) => a.looks_like(b),
@@ -59,6 +74,19 @@ impl Header {
                 (Some(a), Some(b)) => a.looks_like(b),
                 (a, b) => a.is_none() && b.is_none(),
             }
+    }
+}
+
+impl HeaderSegments {
+    pub(crate) fn looks_like(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.chosen == other.chosen
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .zip(&other.parts)
+                .all(|(a, b)| a.looks_like(b))
     }
 }
 

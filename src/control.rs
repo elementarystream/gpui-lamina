@@ -177,7 +177,8 @@ pub(crate) fn glass_shadow(p: &Palette) -> Vec<BoxShadow> {
 /// What an icon or a word in a capsule is drawn in.
 pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
     match (disabled, around::is_active(window)) {
-        (true, _) => p.text_disabled,
+        (true, true) => p.text_disabled,
+        (true, false) => p.overlay(0.108, 0.17),
         (false, true) => p.control_text,
         (false, false) => p.overlay(0.26, 0.278),
     }

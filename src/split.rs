@@ -30,10 +30,12 @@ const LIMITS: (f32, f32) = (180., 420.);
 /// What takes the pointer at the edge between both parts.
 const STRIP: f32 = 7.;
 /// From the edge of the sidebar to the middle of its button.
-const BUTTON: f32 = 22.;
+const BUTTON: f32 = 21.5;
+/// How wide the button is, with what is free beside it.
+const BUTTON_WIDTH: f32 = 39.5;
 /// Where that button goes without a sidebar, after the traffic lights of a Mac
 /// and without them.
-const LIGHTS: f32 = 104.;
+const LIGHTS: f32 = 104.5;
 const CORNER: f32 = 8.;
 /// From the edge of the sidebar, or from its button, to the header.
 const BEFORE_HEADER: f32 = 12.;
@@ -255,12 +257,12 @@ impl Split {
         let has_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
         let corner = if has_lights { LIGHTS } else { CORNER };
         let button = self.turn(cx).map(|(act, label)| {
-            let left = (content - BUTTON - control::GLASS / 2.).max(corner);
+            let left = (content - BUTTON - BUTTON_WIDTH / 2.).max(corner);
             (left, act, label)
         });
         // The header keeps off the button, or the traffic lights.
         let taken = match (&button, has_lights) {
-            (Some((left, ..)), _) if content < left + control::GLASS => left + control::GLASS,
+            (Some((left, ..)), _) if content < left + BUTTON_WIDTH => left + BUTTON_WIDTH,
             (None, true) => content.max(LIGHTS - CORNER),
             _ => content,
         };
@@ -437,6 +439,7 @@ fn toggle_button(
     };
     let face = face
         .show(id, false, p, window)
+        .w_full()
         .role(Role::Button)
         .aria_label(label)
         .aria_expanded(open > 0.5)
@@ -451,7 +454,8 @@ fn toggle_button(
         });
     let ground = div().absolute().inset_0().opacity(1. - open);
     div()
-        .size(px(control::GLASS))
+        .w(px(BUTTON_WIDTH))
+        .h(px(control::GLASS))
         .p(px(1.))
         .child(glass_plate(ground, control::GLASS / 2., p, window))
         .child(face)

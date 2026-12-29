@@ -27,7 +27,8 @@
 //!   where the first is 0, the one that cancels 1, and the others follow;
 //! - in a [`Header`]: a button by its own id, `"header-title"`,
 //!   `"header-tab-<id>"`, the panel `"panel"`, and where it is drawn also
-//!   `"header-more"` for what has no room and `"header-search"`;
+//!   `"header-more"` for what has no room and `"header-search"`; its
+//!   [`HeaderSegments`] have their own ids, too;
 //! - in a [`Split`] with that id: `"<id>-edge"` between the two parts, and
 //!   `"sidebar-toggle"` where it is drawn.
 
@@ -79,7 +80,9 @@ pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
 };
 pub use group::{Group, Row};
-pub use header::{Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab, HeaderTitle};
+pub use header::{
+    Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle,
+};
 pub use icons::{Glyph, Icon, icon};
 pub use list::ListRow;
 pub use menu::{Entry, MenuButton, MenuHandle};

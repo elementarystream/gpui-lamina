@@ -389,11 +389,14 @@ impl<T: Copy + PartialEq + 'static> PopupButton<T> {
 
 /// The choice that Tab stops at: the chosen one, or the first that can be.
 fn stop_of<T: PartialEq>(choices: &[Choice<T>], chosen: T) -> usize {
-    let at = choices.iter().position(|it| it.value == chosen);
-    let first = || choices.iter().position(|it| !it.disabled);
-    at.filter(|it| !choices[*it].disabled)
-        .or_else(first)
-        .unwrap_or(0)
+    let off: Vec<_> = choices.iter().map(|it| it.disabled).collect();
+    stop_at(choices.iter().position(|it| it.value == chosen), &off)
+}
+
+/// The same of choices of which some are off.
+pub(crate) fn stop_at(chosen: Option<usize>, off: &[bool]) -> usize {
+    let first = || off.iter().position(|it| !it);
+    chosen.filter(|it| !off[*it]).or_else(first).unwrap_or(0)
 }
 
 /// The next choice from the one `at` that can be chosen, so many further each
@@ -408,7 +411,7 @@ fn step_to(can: &[bool], at: usize, by: isize) -> Option<usize> {
 
 /// Moves the choice, and the keyboard with it, from the one `at` to another
 /// one. Those without a focus cannot be chosen.
-fn arrow_keys<T: Copy + 'static>(
+pub(crate) fn arrow_keys<T: Copy + 'static>(
     choices: Vec<(T, Option<FocusHandle>)>,
     at: usize,
     columns: usize,

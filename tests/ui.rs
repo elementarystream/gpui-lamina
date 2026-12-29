@@ -15,10 +15,10 @@ use gpui_kit::{
 use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
 use gpui_lamina::{
-    Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab,
-    HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented,
-    Sheet, Slider, Spinner, Split, Stepper, Switch, TabStops, TextField, set_tab_stops, sheet,
-    tabs_to_all,
+    Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch,
+    HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover,
+    PopupButton, RadioGroup, Segmented, Sheet, Slider, Spinner, Split, Stepper, Switch, TabStops,
+    TextField, set_tab_stops, sheet, tabs_to_all,
 };
 use std::rc::Rc;
 
@@ -886,4 +886,105 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         assert_eq!(page.read(cx).width, 170.);
     })
     .unwrap();
+}
+
+/// A header with a choice in the middle and steps at the end.
+struct Timed {
+    span: &'static str,
+    back: usize,
+}
+
+impl Render for Timed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let span = |id: &'static str| {
+            let view = view.clone();
+            HeaderButton::text(id, id).on_click(move |_, cx| view.update(cx, |it, _| it.span = id))
+        };
+        let spans = HeaderSegments::new("span", "Span", ["1 min", "5 min", "30 min"].map(span));
+        let step = |id: &'static str, icon, to: usize| {
+            let view = view.clone();
+            HeaderButton::new(id, icon, id)
+                .disabled(to == self.back)
+                .on_click(move |_, cx| view.update(cx, |it, _| it.back = to))
+        };
+        let steps = [
+            step("back", Icon::ChevronLeft, self.back + 1),
+            step("forth", Icon::ChevronRight, self.back.saturating_sub(1)),
+        ];
+        let header = Header::new("header")
+            .title(HeaderTitle::new("A name", "What it does"))
+            .middle(spans.chosen(self.span))
+            .segments(HeaderSegments::new("step", "Moment", steps))
+            .group([HeaderButton::new("last", Icon::Plus, "Last")]);
+        div().size_full().child(header)
+    }
+}
+
+fn timed(cx: &mut TestAppContext, width: f32) -> (WindowHandle<Root>, Entity<Timed>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(width), px(300.)), |window, cx| {
+        let view = cx.new(|_| Timed {
+            span: "5 min",
+            back: 0,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn segments_of_a_header_are_pressed(cx: &mut TestAppContext) {
+    let (window, page) = timed(cx, 900.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        assert_eq!(window.find("span").bounds().center().x, px(450.));
+        window.click("30 min", cx);
+        assert_eq!(page.read(cx).span, "30 min");
+        settle(window, cx);
+        // As in a toolbar of the system, a click leaves the keyboard where it is.
+        window.press("tab", cx);
+        window.press("left", cx);
+        assert_eq!(page.read(cx).span, "5 min");
+        assert_eq!(window.find("forth").disabled(), Some(true));
+        window.click("forth", cx);
+        assert_eq!(page.read(cx).back, 0);
+        window.click("back", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).back, 1);
+        window.click("forth", cx);
+        assert_eq!(page.read(cx).back, 0);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    for number in 0..100_u8 {
+        let width = 200. + 7. * f32::from(number);
+        let (window, _) = timed(cx, width);
+        cx.update_window(window.into(), |_, window, cx| {
+            settle(window, cx);
+            let more = window.try_find("header-more").is_some();
+            let mut end = px(0.);
+            for id in ["header-title", "span", "step", "last", "header-more"] {
+                let Some(it) = window.try_find(id) else {
+                    assert!(more || id == "header-more", "{id} at {width}");
+                    continue;
+                };
+                let place = it.bounds();
+                assert!(place.left() >= end, "{id} over another one at {width}");
+                end = place.right();
+                assert!(end <= px(width - 7.), "{id} to {end} at {width}");
+            }
+            window.remove_window();
+        })
+        .unwrap();
+    }
 }

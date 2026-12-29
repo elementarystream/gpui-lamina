@@ -13,6 +13,7 @@ mod panel;
 mod parts;
 #[cfg(any(target_os = "macos", test))]
 mod same;
+mod segments;
 
 use crate::Glyph;
 use crate::drawn::is_drawn;
@@ -30,6 +31,7 @@ pub(crate) use panel::PanelSpot;
 pub(crate) use parts::Active;
 pub(crate) use parts::Tabs;
 pub use parts::{HeaderSearch, HeaderTab};
+pub use segments::HeaderSegments;
 use std::rc::Rc;
 
 /// The height of the drawn header, which is that of the system's.
@@ -336,6 +338,8 @@ pub struct Header {
     pub(crate) title: Option<HeaderTitle>,
     pub(crate) leading: Vec<Vec<HeaderButton>>,
     pub(crate) groups: Vec<Vec<HeaderButton>>,
+    pub(crate) middle: Option<HeaderSegments>,
+    pub(crate) segments: Option<HeaderSegments>,
     pub(crate) search: Option<HeaderSearch>,
     pub(crate) tabs: Option<Tabs>,
     pub(crate) tabs_label: Option<SharedString>,
@@ -350,6 +354,8 @@ impl Header {
             title: None,
             leading: Vec::new(),
             groups: Vec::new(),
+            middle: None,
+            segments: None,
             search: None,
             tabs: None,
             tabs_label: None,
@@ -395,6 +401,19 @@ impl Header {
         self
     }
 
+    /// A choice or some steps in the middle of the header, as far as the title
+    /// and the rest leave room there. A title stays at the start then.
+    pub fn middle(mut self, segments: HeaderSegments) -> Self {
+        self.middle = Some(segments);
+        self
+    }
+
+    /// A choice or some steps at the end of the header, before the groups.
+    pub fn segments(mut self, segments: HeaderSegments) -> Self {
+        self.segments = Some(segments);
+        self
+    }
+
     /// A field for what to look for, at the end of the header.
     pub fn search(mut self, search: HeaderSearch) -> Self {
         self.search = Some(search);
@@ -431,6 +450,10 @@ impl Header {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    pub(crate) fn all_segments(&self) -> impl Iterator<Item = &HeaderSegments> {
+        self.middle.iter().chain(&self.segments)
     }
 
     pub(crate) fn starting(mut self, start: Start) -> Self {
@@ -480,6 +503,8 @@ impl RenderOnce for Header {
         if self.tabs.is_some() {
             self.leading.clear();
             self.groups.clear();
+            self.middle = None;
+            self.segments = None;
             self.search = None;
         }
         if let Some(search) = &mut self.search {

@@ -9,14 +9,20 @@ use gpui_kit::{
 use gpui_lamina::icons::Icons;
 use gpui_lamina::theme::size;
 use gpui_lamina::{
-    Entry, Header, HeaderButton, HeaderTitle, Icon, Mode, Split, menu_bar, palette, theme,
+    Entry, Glyph, Header, HeaderButton, HeaderSegments, HeaderTitle, Icon, Mode, Split, menu_bar,
+    palette, theme,
 };
 
 struct Example {
     chosen: usize,
     width: f32,
     is_shut: bool,
+    /// Which of the spans is shown, and how many seconds ago it ends.
+    span: usize,
+    back: usize,
 }
+
+const SPANS: [&str; 3] = ["1 min", "5 min", "30 min"];
 
 const ROWS: [(&str, &str, &str); 7] = [
     ("Frames", "Longest 83 ms", "60 fps"),
@@ -29,6 +35,41 @@ const ROWS: [(&str, &str, &str); 7] = [
 ];
 
 impl Example {
+    fn spans(&self, cx: &Context<Self>) -> HeaderSegments {
+        let part = |number: usize| {
+            let choose = cx.processor(move |this: &mut Self, (), _, cx| {
+                this.span = number;
+                cx.notify();
+            });
+            HeaderButton::text(SPANS[number], SPANS[number])
+                .on_click(move |window, cx| choose((), window, cx))
+        };
+        HeaderSegments::new("span", "Time Shown", (0..SPANS.len()).map(part))
+            .chosen(SPANS[self.span])
+    }
+
+    fn steps(&self, cx: &Context<Self>) -> HeaderSegments {
+        let to = |back: usize| {
+            let go = cx.processor(move |this: &mut Self, (), _, cx| {
+                this.back = back;
+                cx.notify();
+            });
+            move |window: &mut Window, cx: &mut App| go((), window, cx)
+        };
+        let is_now = self.back == 0;
+        let parts = [
+            HeaderButton::new("back", Icon::ChevronLeft, "One Second Earlier")
+                .on_click(to(self.back + 1)),
+            HeaderButton::text("now", "Now")
+                .disabled(is_now)
+                .on_click(to(0)),
+            HeaderButton::new("forth", Icon::ChevronRight, "One Second Later")
+                .disabled(is_now)
+                .on_click(to(self.back.saturating_sub(1))),
+        ];
+        HeaderSegments::new("step", "Moment Shown", parts)
+    }
+
     fn row(&self, number: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let (name, note, value) = ROWS[number % ROWS.len()];
@@ -66,10 +107,16 @@ impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let (name, _, value) = ROWS[self.chosen % ROWS.len()];
+        let small = Glyph::from(Icon::AppWindow).symbol("arrow.down.right.and.arrow.up.left");
         let header = Header::new("header")
             .title(HeaderTitle::new("Activity", "Navigation test").dot(p.ok))
-            .group([HeaderButton::new("more", Icon::Ellipsis, "Records")
-                .menu(vec![Entry::new("Export This Record…", |_, _| {})])]);
+            .middle(self.spans(cx))
+            .segments(self.steps(cx))
+            .group([
+                HeaderButton::new("small", small, "Small Window").on_click(|_, _| {}),
+                HeaderButton::new("more", Icon::Ellipsis, "Records")
+                    .menu(vec![Entry::new("Export This Record…", |_, _| {})]),
+            ]);
         let rows: Vec<_> = (0..20).map(|it| self.row(it, cx)).collect();
         let sidebar = div()
             .id("rows")
@@ -116,6 +163,8 @@ fn open(cx: &mut App) {
             chosen: 1,
             width: 296.,
             is_shut: false,
+            span: 1,
+            back: 0,
         })
     };
     gpui_kit::open_window(options, cx, view).detach();
