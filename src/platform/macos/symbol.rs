@@ -19,6 +19,7 @@ use std::sync::Arc;
 const POINTS: f64 = 13.;
 const SMALL_POINTS: f64 = 11.;
 const TAB_POINTS: f64 = 20.;
+const EMPTY_POINTS: f64 = 36.;
 
 type Key = (String, Spot, [u8; 4], u32);
 
@@ -54,12 +55,15 @@ fn symbol(name: &str, spot: Spot) -> Option<Retained<NSImage>> {
         match spot {
             Spot::SmallField => SMALL_POINTS,
             Spot::Tab => TAB_POINTS,
+            Spot::Empty => EMPTY_POINTS,
             _ => POINTS,
         },
         weight,
         match spot {
             Spot::Menu => NSImageSymbolScale::Small,
-            Spot::Button | Spot::Tab | Spot::Field | Spot::SmallField => NSImageSymbolScale::Medium,
+            Spot::Button | Spot::Tab | Spot::Empty | Spot::Field | Spot::SmallField => {
+                NSImageSymbolScale::Medium
+            }
             Spot::List | Spot::Bar => NSImageSymbolScale::Large,
         },
     );

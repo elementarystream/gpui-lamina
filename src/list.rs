@@ -20,6 +20,8 @@ const LOW: f32 = 28.;
 const RADIUS: f32 = 8.;
 /// The room of an icon.
 const ICON: f32 = 18.;
+/// The least room of a number and its unit.
+const VALUE: f32 = 64.;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -35,6 +37,8 @@ pub struct ListRow {
     is_selected: bool,
     is_resting: bool,
     is_low: bool,
+    is_source: bool,
+    value: Option<(SharedString, SharedString)>,
     leads_on: bool,
     disabled: bool,
     click: Option<Click>,
@@ -52,6 +56,8 @@ impl ListRow {
             is_selected: false,
             is_resting: false,
             is_low: false,
+            is_source: false,
+            value: None,
             leads_on: false,
             disabled: false,
             click: None,
@@ -99,6 +105,20 @@ impl ListRow {
         self
     }
 
+    /// As the rows in a sidebar of macOS: the chosen one is grey, and has the
+    /// accent colour while it has the keyboard, also after a click.
+    pub fn source(mut self) -> Self {
+        self.is_source = true;
+        self
+    }
+
+    /// A number at the end, after the children, and its unit. Up to 64 points
+    /// have the same room in each row, so that what is before them lines up.
+    pub fn value(mut self, value: impl Into<SharedString>, unit: impl Into<SharedString>) -> Self {
+        self.value = Some((value.into(), unit.into()));
+        self
+    }
+
     /// An arrow at the end, for a row that leads to another view.
     pub fn leads_on(mut self) -> Self {
         self.leads_on = true;
@@ -132,7 +152,10 @@ impl RenderOnce for ListRow {
         let (focus, ring) = control::focus(self.id.clone(), pressable, window, cx);
         // The colour goes in a window that is not active.
         let is_active = around::is_active(window) && !self.is_resting;
+        let is_held = self.is_source && is_active && focus.is_focused(window);
         let (ground, mark) = match (self.is_selected, is_active) {
+            (true, _) if is_held => (Some(p.accent), p.on_accent),
+            (true, _) if self.is_source => (Some(p.overlay(0.096, 0.17)), p.text2),
             (false, _) => (None, p.text2),
             (true, true) => (Some(p.accent_tint), p.accent_text),
             (true, false) => (Some(p.pressed), p.text2),
@@ -149,6 +172,15 @@ impl RenderOnce for ListRow {
                 false => icons::mark(glyph, Spot::List, color, window).element,
             })
         });
+        let is_held = is_held && self.is_selected;
+        // The main text and the quiet one.
+        let (main, quiet) = match (self.is_source, is_held) {
+            (_, true) => (p.on_accent, p.on_accent.opacity(0.75)),
+            (true, _) if self.is_selected => (p.overlay(1., 0.95), p.overlay(0.6, 0.638)),
+            (true, _) => (p.overlay(1., 0.95), p.overlay(0.517, 0.638)),
+            (false, _) => (p.text, p.text3),
+        };
+        let is_strong = self.is_selected && !self.is_source;
         let color = |color| {
             if self.disabled {
                 p.text_disabled
@@ -164,26 +196,58 @@ impl RenderOnce for ListRow {
             .flex_col()
             .child(
                 line()
-                    .text_color(color(p.text))
-                    .when(self.is_selected, |it| it.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(color(main))
+                    .when(is_strong, |it| it.font_weight(FontWeight::SEMIBOLD))
                     .child(self.name.clone()),
             )
             .children(self.detail.clone().map(|it| {
                 let tone = match self.tone {
-                    Tone::Neutral => p.text3,
+                    _ if is_held => quiet,
+                    Tone::Neutral => quiet,
                     tone => tone.colors(&p).1,
                 };
                 line()
                     .text_size(px(size::CAPTION))
-                    .line_height(px(15.))
+                    .line_height(px(if self.is_source { 14. } else { 15. }))
                     .text_color(color(tone))
                     .child(it)
             }));
+        let spoken = match &self.value {
+            Some((value, unit)) => format!("{}, {value} {unit}", self.name).into(),
+            None => self.name.clone(),
+        };
+        let value = self.value.map(|(value, unit)| {
+            div()
+                .flex_none()
+                .min_w(px(VALUE))
+                .flex()
+                .items_end()
+                .justify_end()
+                .gap(px(2.))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .text_size(px(size::HEADLINE))
+                        .line_height(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(main))
+                        .child(value),
+                )
+                .when(!unit.is_empty(), |it| {
+                    it.child(
+                        div()
+                            .text_size(px(size::CAPTION))
+                            .line_height(px(16.))
+                            .text_color(color(quiet))
+                            .child(unit),
+                    )
+                })
+        });
         div()
             .id(self.id)
             .test_support()
             .role(Role::ListItem)
-            .aria_label(self.name)
+            .aria_label(spoken)
             .aria_selected(self.is_selected)
             .aria_disabled(self.disabled)
             .when_some(self.detail, |it, detail| {
@@ -193,24 +257,26 @@ impl RenderOnce for ListRow {
             .w_full()
             .flex_none()
             .min_h(px(if self.is_low { LOW } else { HEIGHT }))
-            .px(px(10.))
+            .px(px(if self.is_source { 6. } else { 10. }))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if self.is_source { 8. } else { 10. }))
             .rounded(px(RADIUS))
             .text_size(px(size::BASE))
-            .line_height(px(17.))
+            .line_height(px(if self.is_source { 16. } else { 17. }))
             .when_some(ground, |it, color| it.bg(color))
             .children(icon_)
             .child(text)
             .children(self.children)
+            .children(value)
             .when(self.leads_on, |it| {
                 it.child(icon(Icon::ChevronRight, 14., color(p.text3)))
             })
             .when(pressable, |it| {
                 it.track_focus(&focus)
                     .when(ring, |it| it.child(focus_ring(RADIUS, &p)))
-                    .when(ground.is_none(), |it| {
+                    // Those of the system do not answer to the pointer.
+                    .when(ground.is_none() && !self.is_source, |it| {
                         it.hover(|style| style.bg(p.hover))
                             .active(|style| style.bg(p.pressed))
                     })

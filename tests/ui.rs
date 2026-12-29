@@ -9,16 +9,17 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, SharedString, Styled as _,
-    TestAppContext, Window, WindowHandle, div, point, px, size,
+    MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, ScrollDelta, ScrollEvent,
+    SharedString, Styled as _, TestAppContext, Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
+use gpui_lamina::table::{Column, Order};
 use gpui_lamina::{
-    Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch,
-    HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover,
-    PopupButton, RadioGroup, Segmented, Sheet, Slider, Spinner, Split, Stepper, Switch, TabStops,
-    TextField, set_tab_stops, sheet, tabs_to_all,
+    Alert, Button, Checkbox, Entry, Graph, GraphRow, Header, HeaderButton, HeaderPanel,
+    HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, Moment,
+    Notice, Plot, Popover, PopupButton, RadioGroup, Segmented, Sheet, Slider, Spinner, Split,
+    Stepper, Switch, TabStops, Table, TextField, set_tab_stops, sheet, tabs_to_all,
 };
 use std::rc::Rc;
 
@@ -992,4 +993,187 @@ fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+/// A table over a graph, and a low one that can be removed.
+struct Body {
+    selected: Option<usize>,
+    sorted: (usize, Order),
+    pointed: Option<f64>,
+    held: Option<f64>,
+    is_removed: bool,
+    /// How often the graph said where the pointer is.
+    told: usize,
+}
+
+impl Render for Body {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = [
+            Column::new("Name").sorts(Order::Up),
+            Column::new("Size").width(80.).numbers().sorts(Order::Down),
+            Column::new("Kind").width(80.),
+        ];
+        let table = Table::new("table", "Files", columns)
+            // It does not matter which comes first.
+            .selected(self.selected)
+            .rows(50, |at, _, _| {
+                vec![format!("file {at}").into(), at.to_string().into()]
+            })
+            .sorted(self.sorted.0, self.sorted.1)
+            .on_sort(cx.processor(|this: &mut Self, by, _, _| this.sorted = by))
+            .on_select(cx.processor(|this: &mut Self, at, _, _| this.selected = at));
+        let points: Vec<_> = (0..=100).map(|it| (f64::from(it), it as f32)).collect();
+        let graph = |id: &'static str| {
+            let plot = Plot::new(points.clone(), gpui_kit::blue());
+            Graph::new(id, "Load", 0., 100.).plot(plot)
+        };
+        let large = graph("graph")
+            .gaps(vec![(40., 60.)])
+            .pointed(self.pointed.map(|it| Moment::new(it, "now").value("4")))
+            .on_point(cx.processor(|this: &mut Self, at, _, _| {
+                this.pointed = at;
+                this.told += 1;
+            }))
+            .held(self.held.map(|it| Moment::new(it, "then")))
+            .on_hold(cx.processor(|this: &mut Self, at, _, _| this.held = at));
+        let remove = cx.processor(|this: &mut Self, (), _, _| this.is_removed = true);
+        let low = GraphRow::new("low", "Load", "4", graph("low-graph"));
+        let low = low.on_remove("Remove", move |window, cx| remove((), window, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().h(px(200.)).child(table))
+            .child(large)
+            .child(low)
+    }
+}
+
+fn body(cx: &mut TestAppContext, width: f32) -> (WindowHandle<Root>, Entity<Body>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    // The graph is 500 wide.
+    let window = cx.open_window(size(px(width), px(500.)), |window, cx| {
+        let view = cx.new(|_| Body {
+            selected: None,
+            sorted: (1, Order::Down),
+            pointed: None,
+            held: None,
+            is_removed: false,
+            told: 0,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn a_row_of_a_table_is_chosen_and_a_title_sorts(cx: &mut TestAppContext) {
+    let (window, page) = body(cx, 548.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        window.click("table-row-2", cx);
+        assert_eq!(page.read(cx).selected, Some(2));
+        settle(window, cx);
+        assert_eq!(window.find("table-row-2").selected(), Some(true));
+        window.press("up", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).selected, Some(1));
+        for _ in 0..9 {
+            window.press("down", cx);
+            settle(window, cx);
+        }
+        assert_eq!(page.read(cx).selected, Some(10));
+        // It came into view.
+        let row = window.find("table-row-10").bounds();
+        assert!(row.bottom() <= window.find("table").bounds().bottom());
+        window.press("end", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).selected, Some(10));
+        assert!(window.try_find("table-row-49").is_some());
+
+        let title = |at: usize| ElementId::from((SharedString::from("table"), at));
+        window.click(title(1), cx);
+        assert_eq!(page.read(cx).sorted, (1, Order::Up));
+        window.click(title(0), cx);
+        assert_eq!(page.read(cx).sorted, (0, Order::Up));
+        // This one does not sort.
+        window.click(title(2), cx);
+        assert_eq!(page.read(cx).sorted, (0, Order::Up));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_table_without_room_scrolls_sideways(cx: &mut TestAppContext) {
+    let (window, _) = body(cx, 200.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let title = |at: usize| ElementId::from((SharedString::from("table"), at));
+        assert!(window.find(title(2)).bounds().right() > px(200.));
+        let wheel = ScrollEvent {
+            position: point(px(100.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(-500.), px(0.))),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+        settle(window, cx);
+        // Inside, with the same room as at the left.
+        assert_eq!(window.find(title(2)).bounds().right(), px(190.));
+        assert_eq!(window.find("table-row-1").bounds().right(), px(190.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_graph_finds_the_moment_and_holds_it(cx: &mut TestAppContext) {
+    let (window, page) = body(cx, 548.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let place = window.find("graph").bounds();
+        assert_eq!(place.size.width, px(500.));
+        let go = |x: f32, window: &mut Window, cx: &mut App| {
+            let position = point(px(x), place.center().y);
+            let go = MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::MouseMove(go), cx);
+            settle(window, cx);
+        };
+        go(101., window, cx);
+        assert_eq!(page.read(cx).pointed, Some(20.));
+        assert_eq!(window.find("graph").value(), Some("now, 4"));
+        assert_eq!(window.find("graph").bounds(), place);
+        // Once for each point.
+        go(102., window, cx);
+        assert_eq!(page.read(cx).told, 1);
+        // There is no record.
+        go(250., window, cx);
+        assert_eq!(page.read(cx).pointed, None);
+        go(401., window, cx);
+        assert_eq!(page.read(cx).pointed, Some(80.));
+        go(540., window, cx);
+        assert_eq!(page.read(cx).pointed, None);
+
+        window.focus_next(cx);
+        window.focus_next(cx);
+        settle(window, cx);
+        window.press("left", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).held, Some(100.));
+        window.press("left", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).held, Some(99.));
+        window.press("escape", cx);
+        assert_eq!(page.read(cx).held, None);
+        window.click("low-remove", cx);
+        assert!(page.read(cx).is_removed);
+    })
+    .unwrap();
 }

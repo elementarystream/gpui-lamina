@@ -269,6 +269,34 @@ impl Palette {
         }
     }
 
+    /// Text of a list or under a number, as AppKit has it: the main one, the
+    /// second and the third in strength.
+    pub(crate) fn label(&self) -> Hsla {
+        self.control_text
+    }
+
+    pub(crate) fn label2(&self) -> Hsla {
+        self.overlay(0.453, 0.59)
+    }
+
+    pub(crate) fn label3(&self) -> Hsla {
+        self.overlay(0.231, 0.295)
+    }
+
+    /// The ground of the chosen row of a list or a table while that has the
+    /// keyboard.
+    pub(crate) fn row_held(&self) -> Hsla {
+        let mut color = self.accent;
+        color.h = (color.h + 0.0056).rem_euclid(1.);
+        color.l *= if self.is_dark() { 0.82 } else { 0.882 };
+        color
+    }
+
+    /// The same without the keyboard.
+    pub(crate) fn row_resting(&self) -> Hsla {
+        self.overlay(0.139, 0.152)
+    }
+
     /// The accent of a control that is on and disabled. That of AppKit is a
     /// little deeper than the accent thinned out, on a light ground.
     pub fn accent_disabled(&self) -> Hsla {

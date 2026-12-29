@@ -311,9 +311,11 @@ macro_rules! chooser {
             choices: Vec<Choice<T>>,
             chosen: T,
             disabled: bool,
-            // Only a segmented control has it.
+            // Only a segmented control has these.
             #[allow(dead_code)]
             is_even: bool,
+            #[allow(dead_code)]
+            is_round: bool,
             // Only a radio group has these.
             #[allow(dead_code)]
             is_mono: bool,
@@ -341,6 +343,7 @@ macro_rules! chooser {
                     chosen,
                     disabled: false,
                     is_even: false,
+                    is_round: false,
                     is_mono: false,
                     columns: 1,
                     width: None,
@@ -360,6 +363,12 @@ impl<T: Copy + PartialEq + 'static> Segmented<T> {
     /// Fills the width of its parent with segments of the same width.
     pub fn even(mut self) -> Self {
         self.is_even = true;
+        self
+    }
+
+    /// With round ends, as AppKit has it with the border shape of a capsule.
+    pub fn capsule(mut self) -> Self {
+        self.is_round = true;
         self
     }
 }
@@ -488,7 +497,12 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for RadioGroup<T> {
 impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
+        let radius = match self.is_round {
+            true => control::HEIGHT / 2.,
+            false => control::RADIUS,
+        };
         let mut track = bezel(div(), &p)
+            .rounded(px(radius))
             .id(self.id.clone())
             .test_support()
             .role(Role::RadioGroup)
@@ -531,7 +545,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                 .id(id)
                 .test_support()
                 .track_focus(&focus)
-                .when(ring, |it| it.child(focus_ring(control::RADIUS, &p)))
+                .when(ring, |it| it.child(focus_ring(radius, &p)))
                 .role(Role::RadioButton)
                 .aria_label(spoken)
                 .aria_selected(on)
@@ -546,7 +560,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                 .items_center()
                 .justify_center()
                 .px(px(10.))
-                .rounded(px(control::RADIUS))
+                .rounded(px(radius))
                 .whitespace_nowrap()
                 .text_color(ink)
                 .when(on, |it| {

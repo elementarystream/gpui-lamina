@@ -241,6 +241,8 @@ pub(crate) enum Spot {
     Bar,
     /// Over the name of a tab in a header.
     Tab,
+    /// Over the title of a view that is empty.
+    Empty,
     /// In a search field, and in a small one.
     Field,
     SmallField,
@@ -255,6 +257,7 @@ impl Spot {
             Self::List => 18.,
             Self::Bar => 19.,
             Self::Tab => 24.,
+            Self::Empty => 44.,
             Self::Field => 14.5,
             Self::SmallField => 12.,
         }

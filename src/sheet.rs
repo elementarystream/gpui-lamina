@@ -555,7 +555,7 @@ fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut A
         .flex_col()
         .min_h_0()
         .child(scrolls)
-        .child(scroll::bar(&scroll, p, window, cx))
+        .child(scroll::bar("scroll-moved", &scroll, p, window, cx))
         .children(line)
         .into_any_element()
 }

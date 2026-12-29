@@ -30,7 +30,10 @@
 //!   `"header-more"` for what has no room and `"header-search"`; its
 //!   [`HeaderSegments`] have their own ids, too;
 //! - in a [`Split`] with that id: `"<id>-edge"` between the two parts, and
-//!   `"sidebar-toggle"` where it is drawn.
+//!   `"sidebar-toggle"` where it is drawn;
+//! - in a [`Table`] with that id: `(id, index)` for the title of a column, and
+//!   `"<id>-row-<index>"` for a row that is seen;
+//! - the button that removes a [`GraphRow`]: `"<id>-remove"`.
 
 pub mod alert;
 mod around;
@@ -39,7 +42,9 @@ pub mod button;
 pub mod capsule;
 pub mod control;
 mod drawn;
+pub mod figure;
 pub mod form;
+pub mod graph;
 pub mod group;
 pub mod header;
 pub mod icons;
@@ -49,6 +54,7 @@ pub mod menu_bar;
 pub mod message;
 mod motion;
 pub mod notice;
+pub mod placeholder;
 pub mod platform;
 pub mod popover;
 pub mod progress;
@@ -61,6 +67,7 @@ pub mod spinner;
 pub mod split;
 mod stay;
 pub mod switch;
+pub mod table;
 pub mod text;
 pub mod theme;
 pub mod window_controls;
@@ -76,9 +83,11 @@ pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
 pub use control::{TabStops, set_tab_stops, tabs_to_all};
 pub use drawn::draw_all;
+pub use figure::{Figure, Share};
 pub use form::{
     Checkbox, Choice, PopupButton, Radio, RadioGroup, Segmented, Stepper, TextArea, TextField,
 };
+pub use graph::{Graph, GraphRow, Moment, Plot, Sparkline};
 pub use group::{Group, Row};
 pub use header::{
     Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle,
@@ -88,6 +97,7 @@ pub use list::ListRow;
 pub use menu::{Entry, MenuButton, MenuHandle};
 pub use message::{Floating, Message};
 pub use notice::Notice;
+pub use placeholder::Placeholder;
 pub use popover::Popover;
 pub use progress::ProgressBar;
 pub use search::SearchField;
@@ -97,6 +107,7 @@ pub use slider::Slider;
 pub use spinner::{Spinner, spinner};
 pub use split::Split;
 pub use switch::{PathField, Switch};
+pub use table::Table;
 pub use text::{Tooltip, section_label};
 pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
 pub use window_controls::WindowControls;

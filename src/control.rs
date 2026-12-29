@@ -6,11 +6,11 @@ use crate::around;
 use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Global, Hsla, InteractiveElement as _, IntoElement, Keystroke, LineCap, LineJoin, Modifiers,
-    MouseButton, ParentElement as _, PathBuilder, PathStyle, Pixels, Point, SharedString,
-    StrokeOptions, Styled, TextRun, WeakFocusHandle, Window, black, canvas, div, hsla, point, px,
-    transparent_black, white,
+    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
+    FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
+    Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _, PathBuilder,
+    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, WeakFocusHandle,
+    Window, black, canvas, div, hsla, point, px, transparent_black, white,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -516,6 +516,8 @@ const MENU_ARROW: Points = [(1., 8.45), (4.65, 12.3), (1., 16.15)];
 const DOWN: Points = [(0.9, 0.9), (3.75, 3.6), (6.6, 0.9)];
 const TITLE_DOWN: Points = [(0.7, 0.7), (4., 3.9), (7.3, 0.7)];
 const STEP_DOWN: Points = [(1.4, 1.), (6.2, 6.), (11., 1.)];
+const ORDER_UP: Points = [(0.6, 3.5), (3.5, 0.6), (6.4, 3.5)];
+const ORDER_DOWN: Points = [(0.6, 0.6), (3.5, 3.5), (6.4, 0.6)];
 
 /// Lines with round ends. The icons are too thin for the marks of controls.
 fn mark(
@@ -573,6 +575,26 @@ pub(crate) fn menu_arrow(color: Hsla) -> impl IntoElement {
 /// The arrow of a button in a toolbar that opens a menu.
 pub(crate) fn down_arrow(color: Hsla) -> impl IntoElement {
     mark(&[DOWN], (7.5, 4.5), 1.5, color)
+}
+
+/// The mark of the column by which a table is sorted.
+pub(crate) fn order_arrow(up: bool, color: Hsla) -> impl IntoElement {
+    let lines = if up { &[ORDER_UP] } else { &[ORDER_DOWN] };
+    mark(lines, (7., 4.1), 1.2, color)
+}
+
+const TNUM: FontFeatureTag = FontFeatureTag::expect_valid(*b"tnum");
+
+/// The medium weight. That of the font of macOS is a little over 500, for which
+/// GPUI takes the regular one.
+pub(crate) const MEDIUM: FontWeight = match cfg!(target_os = "macos") {
+    true => FontWeight(510.),
+    false => FontWeight::MEDIUM,
+};
+
+/// Digits of the same width, for numbers under each other.
+pub(crate) fn digits() -> FontFeatures {
+    FontFeatures::new([(TNUM, 1)])
 }
 
 /// The arrow of a title that opens something.
