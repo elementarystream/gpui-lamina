@@ -1,13 +1,13 @@
 # Format, lints, docs, tests and the package. Much of the code is for one system
-# only, so Linux, macOS and Windows each check all of it. The toolchain is that
-# of rust-toolchain.toml, the oldest that GPUI compiles with.
+# only, so Linux, macOS and Windows each check all of it on `main`, from which the
+# versions come, and in pull requests. On `next` only Linux does. The toolchain is
+# that of rust-toolchain.toml, the oldest that GPUI compiles with.
 name: CI
 
 on:
   push:
     branches: [main, next]
   pull_request:
-  workflow_call:
 
 permissions:
   contents: read
@@ -18,10 +18,12 @@ env:
 
 jobs:
   check:
+    # The commit of a version is pushed to both branches, and checked on `main`.
+    if: "github.ref != 'refs/heads/next' || !startsWith(github.event.head_commit.message, 'chore: version ')"
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        os: ${{ fromJSON(github.ref == 'refs/heads/next' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-26", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
