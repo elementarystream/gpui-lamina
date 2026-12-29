@@ -60,6 +60,11 @@ impl HeaderSegments {
         self
     }
 
+    /// Without a button there is nothing to show.
+    pub(super) fn or_none(self) -> Option<Self> {
+        (!self.parts.is_empty()).then_some(self)
+    }
+
     pub(crate) fn chosen_at(&self) -> Option<usize> {
         let chosen = self.chosen.as_ref()?;
         self.parts.iter().position(|it| it.id == *chosen)

@@ -17,6 +17,10 @@ impl Pane {
         match *self {}
     }
 
+    pub fn comes_with(&self) -> Option<f32> {
+        match *self {}
+    }
+
     pub fn is_ready(&self) -> bool {
         match *self {}
     }

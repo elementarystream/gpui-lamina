@@ -9,8 +9,8 @@ use crate::split::{Edges, PANEL_GAP, Wanted};
 use crate::{motion, theme};
 use gpui_kit::{App, AsyncWindowContext, Hsla, Window};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 /// seconds.
 const MOVES: Duration = Duration::from_millis(400);
 
-/// The least width of the sidebar. The toolbar keeps that much for the buttons
-/// of the window and that of the sidebar, also without this. With less it puts
-/// that button away.
-const LEAST: f64 = 140.;
 /// The system warns of what is far more.
-const MOST: f64 = 5000.;
+const MOST: f32 = 5000.;
+
+thread_local! {
+    static PANES: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+}
 
 define_class!(
     // SAFETY: the method keeps to what NSView expects of it, and the class has
@@ -65,6 +65,17 @@ define_class!(
             if let Some(inner) = self.ivars().upgrade() {
                 inner.turn();
             }
+        }
+
+        /// An entry of a menu is off where there is no button, or that is off.
+        #[unsafe(method(validateUserInterfaceItem:))]
+        fn is_on(&self, item: &ProtocolObject<dyn NSValidatedUserInterfaceItem>) -> bool {
+            if item.action() != Some(sel!(toggleSidebar:)) {
+                // SAFETY: the method of the parent takes the same.
+                return unsafe { msg_send![super(self), validateUserInterfaceItem: item] };
+            }
+            let inner = self.ivars().upgrade();
+            inner.is_some_and(|it| it.act.borrow().is_some())
         }
     }
 );
@@ -117,7 +128,7 @@ impl Built {
         let sidebar = NSView::new(mtm);
         let item = NSSplitViewItem::sidebarWithViewController(&part(&sidebar));
         // The app says how wide it is, and when it goes.
-        item.setMaximumThickness(MOST);
+        item.setMaximumThickness(MOST.into());
         item.setCanCollapse(true);
         item.setCanCollapseFromWindowResize(false);
         controller.setMinimumThicknessForInlineSidebars(0.);
@@ -180,8 +191,9 @@ struct Inner {
     moves: Cell<Option<Instant>>,
     /// When the system began to move it, as far as its place tells.
     began: Cell<Option<Instant>>,
-    /// Where the contents began at that time.
+    /// Where the contents began at that time, and where they go.
     from: Cell<f32>,
+    to: Cell<f32>,
     /// Where the contents begin, if that is not where the app wants them.
     off: Cell<Option<f32>>,
 }
@@ -193,7 +205,7 @@ pub(crate) struct Pane(Rc<Inner>);
 impl Pane {
     /// Nothing of the window changes before [`Self::show`].
     pub fn new(window: &Window, cx: &App) -> Option<Self> {
-        Some(Self(Rc::new(Inner {
+        let inner = Rc::new(Inner {
             cx: window.to_async(cx),
             view: menu::view_of(window)?,
             mtm: MainThreadMarker::new()?,
@@ -204,8 +216,14 @@ impl Pane {
             moves: Cell::default(),
             began: Cell::default(),
             from: Cell::default(),
+            to: Cell::default(),
             off: Cell::default(),
-        })))
+        });
+        PANES.with_borrow_mut(|all| {
+            all.retain(|it| it.strong_count() > 0);
+            all.push(Rc::downgrade(&inner));
+        });
+        Some(Self(inner))
     }
 
     /// Makes the sidebar `wanted`. Returns where the parts are if that is
@@ -214,7 +232,7 @@ impl Pane {
         let inner = &self.0;
         inner.act.replace(act);
         let is_new = inner.wanted.replace(Some(wanted)) != Some(wanted);
-        let is_there = inner.moves.get().is_some_and(|it| it.elapsed() > MOVES);
+        let is_there = inner.is_there();
         if is_there {
             inner.moves.take();
         }
@@ -222,15 +240,25 @@ impl Pane {
             inner.sync_later();
         }
         match &*inner.built.borrow() {
-            Some(built) if inner.moves.get().is_some() => {
-                Some(inner.on_the_way(built, wanted.width))
-            }
+            Some(built) if inner.moves.get().is_some() => Some(inner.on_the_way(built)),
             // It goes on the next turn.
             Some(built) if built.item.isCollapsed() != wanted.shut => {
                 Some(Edges::both(built.edge()))
             }
+            // It is as wide as the app wants it on the next turn.
+            Some(built) if !inner.is_waiting.get() => {
+                built.off(wanted.width, wanted.shut).map(Edges::both)
+            }
             _ => inner.off.get().map(Edges::both),
         }
+    }
+
+    /// How wide the sidebar comes, which the app may have changed since.
+    pub fn comes_with(&self) -> Option<f32> {
+        let inner = &self.0;
+        let built = inner.built.borrow();
+        let comes = |it: &Built| inner.moves.get().is_some() && !it.item.isCollapsed();
+        built.as_ref().is_some_and(comes).then(|| inner.to.get())
     }
 
     /// Whether the system draws the grounds by now.
@@ -281,7 +309,7 @@ impl Inner {
         let Some(built) = Built::new(self, wanted.ground) else {
             return;
         };
-        built.keep(wanted.least);
+        built.keep(wanted.least, MOST);
         built.controller.view().layoutSubtreeIfNeeded();
         built.set_width(wanted.width);
         built.item.setCollapsed(wanted.shut);
@@ -294,11 +322,11 @@ impl Inner {
 
     /// Where the contents begin in the next frame. What the toolkit draws is on
     /// screen one frame after what the system moves, so this looks ahead.
-    fn on_the_way(&self, built: &Built, width: f32) -> Edges {
+    fn on_the_way(&self, built: &Built) -> Edges {
         // It turns round only on the next turn.
         let shut = built.item.isCollapsed();
         let (from, edge) = (self.from.get(), built.edge());
-        let to = if shut { 0. } else { width };
+        let to = if shut { 0. } else { self.to.get() };
         // The system has a sidebar that comes back before it was away in its
         // place at once, and moves only the contents.
         let edges = |content| Edges {
@@ -319,6 +347,20 @@ impl Inner {
         let rate = screen.map_or(60, |it| it.maximumFramesPerSecond()).max(30);
         let ahead = Duration::from_secs_f64(1. / rate as f64);
         edges(from + (to - from) * motion::slid(now + ahead - start))
+    }
+
+    /// Whether the sidebar came to the end of its way.
+    fn is_there(&self) -> bool {
+        let Some(since) = self.moves.get() else {
+            return false;
+        };
+        // At the edge of its way already in the first moment, it may still go
+        // the other way.
+        let has_begun = self.began.get().is_some();
+        let built = self.built.borrow();
+        let edge = built.as_ref().map(Built::edge);
+        let is_near = edge.is_some_and(|it| (it - self.to.get()).abs() < 0.5);
+        since.elapsed() > MOVES || has_begun && is_near
     }
 
     /// The button is pressed.
@@ -349,22 +391,22 @@ impl Inner {
                 self.moves.set(Some(Instant::now()));
                 self.began.take();
                 self.from.set(built.edge());
+                self.to.set(if wanted.shut { 0. } else { wanted.width });
                 if !wanted.shut {
-                    // The system forgets the width if it was hidden on its way.
-                    built.keep(wanted.width);
+                    // The system forgets the width if it was hidden on its way,
+                    // and does not know of another one.
+                    built.keep(wanted.width, wanted.width);
                     built.controller.view().layoutSubtreeIfNeeded();
                 }
                 built.controller.slide();
             }
         }
         if self.moves.get().is_none() {
-            built.keep(wanted.least);
+            built.keep(wanted.least, MOST);
             if !wanted.shut && built.edge() != wanted.width {
                 built.set_width(wanted.width);
             }
-            let edge = built.edge();
-            let is_right = wanted.shut || (edge - wanted.width).abs() < 0.6;
-            let off = (!is_right).then_some(edge);
+            let off = built.off(wanted.width, wanted.shut);
             is_changed |= self.off.replace(off) != off;
         }
         if is_changed {
@@ -374,13 +416,28 @@ impl Inner {
 }
 
 impl Built {
-    /// The contents begin no further to the left. The system counts without the
+    /// The contents begin between these places. The system counts without the
     /// gap round the panel.
-    fn keep(&self, least: f32) {
-        let least = f64::from(least - PANEL_GAP).max(LEAST);
-        if self.item.minimumThickness() != least {
+    fn keep(&self, least: f32, most: f32) {
+        let [least, most] = [least, most].map(|it| f64::from(it - PANEL_GAP));
+        let (now, limit) = (self.item.minimumThickness(), self.item.maximumThickness());
+        // The least one never goes over the most.
+        if least < now {
             self.item.setMinimumThickness(least);
         }
+        if most != limit {
+            self.item.setMaximumThickness(most);
+        }
+        if least > now {
+            self.item.setMinimumThickness(least);
+        }
+    }
+
+    /// Where the contents begin, if the system has them elsewhere than at the
+    /// `width`, as in a window that is too narrow.
+    fn off(&self, width: f32, shut: bool) -> Option<f32> {
+        let edge = self.edge();
+        (!shut && (edge - width).abs() >= 0.6).then_some(edge)
     }
 
     fn set_width(&self, width: f32) {
@@ -395,11 +452,19 @@ impl Drop for Inner {
         let Some(built) = self.built.take() else {
             return;
         };
+        let view = self.view.clone();
         // As for every change: not while the toolkit is at work.
         self.cx
             .spawn(async move |cx| {
-                // The window can be gone.
-                let _ = cx.update(theme::see_nothing);
+                // The one that took its place needs the window as it is.
+                let is_last = PANES.with_borrow(|all| {
+                    let mut others = all.iter().filter_map(Weak::upgrade);
+                    !others.any(|it| it.view == view && it.built.borrow().is_some())
+                });
+                if is_last {
+                    // The window can be gone.
+                    let _ = cx.update(theme::see_nothing);
+                }
                 built.controller.view().removeFromSuperview();
                 built.back.removeFromSuperview();
             })

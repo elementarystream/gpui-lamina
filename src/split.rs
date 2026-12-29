@@ -15,9 +15,9 @@ use crate::{Glyph, Icon, capsule, control, motion};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -27,6 +27,12 @@ use std::time::Instant;
 /// most that a drag gives it.
 const WIDTH: f32 = 240.;
 const LIMITS: (f32, f32) = (180., 420.);
+/// The least that there is. The toolbar of the system keeps that much for the
+/// buttons of the window and that of the sidebar, and puts the latter away with
+/// less.
+const LEAST: f32 = 148.;
+/// How far a screen reader moves the edge at once.
+const STEP: f32 = 10.;
 /// What takes the pointer at the edge between both parts.
 const STRIP: f32 = 7.;
 /// From the edge of the sidebar to the middle of its button.
@@ -85,15 +91,16 @@ impl Split {
         }
     }
 
-    /// From the edge of the window to the contents.
+    /// From the edge of the window to the contents, 148 points or more.
     pub fn width(mut self, width: f32) -> Self {
-        self.width = width;
+        self.width = or(width, WIDTH).max(LEAST);
         self
     }
 
-    /// The least and the most that a drag of the edge gives.
+    /// The least and the most that a drag of the edge gives, 148 points or more.
     pub fn limits(mut self, least: f32, most: f32) -> Self {
-        self.limits = (least, most.max(least));
+        let least = or(least, LIMITS.0).max(LEAST);
+        self.limits = (least, or(most, LIMITS.1).max(least));
         self
     }
 
@@ -115,6 +122,11 @@ impl Split {
         self.toggle = Some(Rc::new(toggle));
         self
     }
+}
+
+/// A number that is one.
+fn or(number: f32, other: f32) -> f32 {
+    if number.is_finite() { number } else { other }
 }
 
 /// What a drag of the edge carries: the sidebar that it belongs to.
@@ -239,14 +251,23 @@ impl Split {
             still: cx.reduce_motion(),
             ground: palette(cx).bg,
         };
-        let edges = pane.show(wanted, act);
+        let edges = pane.show(wanted, act.filter(|_| !header.disabled));
         let is_moving = pane.moves();
         if is_moving {
             window.request_animation_frame();
         }
         let rest = if self.shut { 0. } else { self.width };
         let edges = edges.unwrap_or(Edges::both(rest));
-        let width = self.width - PANEL_GAP;
+        // The panel can be wider for a moment, and narrower in a narrow window.
+        let width = match (is_moving, self.shut) {
+            (true, _) => {
+                let comes = pane.comes_with().unwrap_or(self.width);
+                comes.max(edges.content)
+            }
+            (false, true) => self.width,
+            (false, false) => edges.content,
+        };
+        let width = width - PANEL_GAP;
         let place = Place {
             sidebar: edges.sidebar - width,
             width,
@@ -400,7 +421,8 @@ impl RenderOnce for Split {
         });
         let edge = (self.resize.is_some() && shown.has_sidebar).then(|| {
             let held = hold.clone();
-            edge(self.id.clone(), self.width, self.limits)
+            let resize = self.resize.clone();
+            edge(self.id.clone(), self.width, self.limits, resize)
                 .left(px(place.content - STRIP / 2.))
                 .on_mouse_down(MouseButton::Left, move |event, _, _| {
                     held.set(f32::from(event.position.x) - place.content);
@@ -412,8 +434,9 @@ impl RenderOnce for Split {
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(main)
+            // In the order of the Tab key. The button comes first.
             .children(sidebar)
+            .child(main)
             .children(shown.button)
             .children(edge)
             // Also without the edge: the drag that shut the sidebar goes on.
@@ -437,7 +460,16 @@ impl RenderOnce for Split {
 }
 
 /// What the user drags to give the sidebar another width.
-fn edge(id: SharedString, width: f32, (least, most): (f32, f32)) -> Found {
+fn edge(id: SharedString, width: f32, (least, most): (f32, f32), resize: Option<Resize>) -> Found {
+    // For a screen reader.
+    let step = |by: f32| {
+        let resize = resize.clone();
+        move |_: Option<&_>, window: &mut Window, cx: &mut App| {
+            if let Some(resize) = &resize {
+                resize((width + by).clamp(least, most), window, cx);
+            }
+        }
+    };
     div()
         .id(SharedString::from(format!("{id}-edge")))
         .test_support()
@@ -445,6 +477,9 @@ fn edge(id: SharedString, width: f32, (least, most): (f32, f32)) -> Found {
         .aria_numeric_value(width.into())
         .aria_min_numeric_value(least.into())
         .aria_max_numeric_value(most.into())
+        .aria_numeric_value_step(STEP.into())
+        .on_a11y_action(AccessibleAction::Increment, step(STEP))
+        .on_a11y_action(AccessibleAction::Decrement, step(-STEP))
         .absolute()
         .top_0()
         .bottom_0()
@@ -469,6 +504,8 @@ fn toggle_button(
     let p = &palette(cx);
     let id = SharedString::from("sidebar-toggle");
     let (focus, ring) = control::focus(id.clone(), !disabled, window, cx);
+    // It is over the other parts, but the first of them.
+    let focus = focus.tab_index(-1);
     let face = capsule::Face {
         icon: Some(Glyph::from(Icon::PanelLeft)),
         label: label.clone(),
@@ -514,6 +551,15 @@ mod tests {
         assert_eq!(dragged(80., LIMITS, true), (true, 180.));
         assert_eq!(dragged(80., LIMITS, false), (false, 180.));
         assert_eq!(dragged(900., LIMITS, true), (false, 420.));
+    }
+
+    #[test]
+    fn a_width_is_one_that_the_system_takes() {
+        let split = || Split::new("split", Header::new("header"), div(), div());
+        assert_eq!(split().width(20.).width, LEAST);
+        assert_eq!(split().width(f32::NAN).width, WIDTH);
+        assert_eq!(split().limits(50., 60.).limits, (LEAST, LEAST));
+        assert_eq!(split().limits(f32::NAN, f32::INFINITY).limits, LIMITS);
     }
 
     #[test]

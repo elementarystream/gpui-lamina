@@ -9,8 +9,9 @@ use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
     App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, Styled as _, Window,
-    WindowAppearance, WindowBackgroundAppearance, black, hsla, rgb, white,
+    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, rgb, white,
 };
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -513,7 +514,15 @@ pub fn blur_behind(window: &mut Window, cx: &mut App) {
     }
     let clear = gpui_kit::transparent_black();
     set_ground(WindowBackgroundAppearance::Blurred, Some(clear), window, cx);
+    let id = window.window_handle().window_id();
+    cx.default_global::<Blurred>().0.insert(id);
 }
+
+/// The windows with [`blur_behind`].
+#[derive(Default)]
+struct Blurred(HashSet<WindowId>);
+
+impl Global for Blurred {}
 
 /// Lets what the system draws under the view of the toolkit be seen.
 #[cfg(target_os = "macos")]
@@ -530,6 +539,10 @@ pub(crate) fn see_through(window: &mut Window, cx: &mut App) {
 /// Undoes [`see_through`].
 #[cfg(target_os = "macos")]
 pub(crate) fn see_nothing(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if cx.default_global::<Blurred>().0.contains(&id) {
+        return blur_behind(window, cx);
+    }
     set_ground(WindowBackgroundAppearance::Opaque, None, window, cx);
 }
 

@@ -9,6 +9,10 @@ What changes for the apps that use this crate, and for the people who use those 
 - `Split`: a window with a sidebar that the user can make wider, and hide. On macOS 26 it is the glass panel of the system.
 - `HeaderSegments`: a choice or steps, such as back and forth, in the middle or at the end of a `Header`.
 
+### Changed
+
+- On macOS, a disabled button in a `Capsule` is fainter in a window that is not active, as in a toolbar of the system.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

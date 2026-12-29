@@ -862,6 +862,11 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
     let page = page.unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         settle(window, cx);
+        for id in ["sidebar-toggle", "in-sidebar", "in-content"] {
+            window.press("tab", cx);
+            settle(window, cx);
+            assert_eq!(window.find(id).focused(), Some(true), "{id}");
+        }
         let left = |window: &Window| window.find("in-content").bounds().left();
         assert_eq!(left(window), px(200.));
         assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));

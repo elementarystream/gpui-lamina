@@ -404,13 +404,13 @@ impl Header {
     /// A choice or some steps in the middle of the header, as far as the title
     /// and the rest leave room there. A title stays at the start then.
     pub fn middle(mut self, segments: HeaderSegments) -> Self {
-        self.middle = Some(segments);
+        self.middle = segments.or_none();
         self
     }
 
     /// A choice or some steps at the end of the header, before the groups.
     pub fn segments(mut self, segments: HeaderSegments) -> Self {
-        self.segments = Some(segments);
+        self.segments = segments.or_none();
         self
     }
 

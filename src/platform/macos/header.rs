@@ -558,11 +558,6 @@ impl Delegate {
         if let Some(segments) = header.all_segments().find(|it| it.id == name) {
             let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
             let view = NSSegmentedControl::new(mtm);
-            view.setTrackingMode(match segments.chosen {
-                Some(_) => NSSegmentSwitchTracking::SelectOne,
-                None => NSSegmentSwitchTracking::Momentary,
-            });
-            view.setSegmentCount(segments.parts.len() as isize);
             view.setIdentifier(Some(identifier));
             // SAFETY: as for the other items; `pressSegment:` expects one of
             // these.
@@ -732,6 +727,11 @@ impl Delegate {
         item.setLabel(&label);
         item.setEnabled(!disabled);
         view.setAccessibilityLabel(Some(&label));
+        view.setTrackingMode(match segments.chosen {
+            Some(_) => NSSegmentSwitchTracking::SelectOne,
+            None => NSSegmentSwitchTracking::Momentary,
+        });
+        view.setSegmentCount(segments.parts.len() as isize);
         // For the `»` menu.
         let menu = NSMenu::new(self.mtm());
         menu.setAutoenablesItems(false);
@@ -2297,7 +2297,8 @@ impl Drop for Inner {
                     shown.popover.setAnimates(false);
                     shown.popover.close();
                 }
-                if is_beside {
+                // The toolkit sees to it after full screen.
+                if is_beside && !window.styleMask().contains(NSWindowStyleMask::FullScreen) {
                     window.setTitlebarAppearsTransparent(true);
                 }
                 if window.isVisible() && window.toolbar().as_ref() == Some(&toolbar) {
