@@ -5,8 +5,8 @@
 
 use super::menu;
 use crate::header::Act;
-use crate::split::{Place, Wanted};
-use crate::theme;
+use crate::split::Wanted;
+use crate::{motion, theme};
 use gpui_kit::{App, AsyncWindowContext, Hsla, Window};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -95,7 +95,6 @@ impl Ground {
 struct Built {
     controller: Retained<Controller>,
     item: Retained<NSSplitViewItem>,
-    sidebar: Retained<NSView>,
     ground: Retained<Ground>,
     /// The ground round the panel.
     back: Retained<NSVisualEffectView>,
@@ -147,21 +146,17 @@ impl Built {
         Some(Self {
             controller,
             item,
-            sidebar,
             ground,
             back,
             color: Cell::new(color),
         })
     }
 
-    fn place(&self) -> Place {
-        let of = |it: &NSView| it.convertRect_toView(it.bounds(), None);
-        let (sidebar, content) = (of(&self.sidebar), of(&self.ground));
-        Place {
-            sidebar: sidebar.origin.x as f32,
-            width: sidebar.size.width as f32,
-            content: content.origin.x as f32,
-        }
+    /// Where the contents begin. The sidebar ends there also on its way, and is
+    /// in no window once it is away.
+    fn edge(&self) -> f32 {
+        let all = self.ground.convertRect_toView(self.ground.bounds(), None);
+        all.origin.x as f32
     }
 
     fn dress(&self, color: Hsla) {
@@ -183,8 +178,10 @@ struct Inner {
     is_waiting: Cell<bool>,
     /// Since when the sidebar goes or comes.
     moves: Cell<Option<Instant>>,
-    /// Where the parts are, if that is not where the app wants them.
-    off: Cell<Option<Place>>,
+    /// When the system began to move it, as far as its place tells.
+    began: Cell<Option<Instant>>,
+    /// Where the contents begin, if that is not where the app wants them.
+    off: Cell<Option<f32>>,
 }
 
 /// The sidebar of one window.
@@ -203,13 +200,14 @@ impl Pane {
             built: RefCell::default(),
             is_waiting: Cell::default(),
             moves: Cell::default(),
+            began: Cell::default(),
             off: Cell::default(),
         })))
     }
 
-    /// Makes the sidebar `wanted`. Returns where the parts are if they are
-    /// elsewhere, as on their way.
-    pub fn show(&self, wanted: Wanted, act: Option<Act>) -> Option<Place> {
+    /// Makes the sidebar `wanted`. Returns where the contents begin if that is
+    /// elsewhere, as on the way.
+    pub fn show(&self, wanted: Wanted, act: Option<Act>) -> Option<f32> {
         let inner = &self.0;
         inner.act.replace(act);
         let is_new = inner.wanted.replace(Some(wanted)) != Some(wanted);
@@ -220,8 +218,10 @@ impl Pane {
         if is_new || is_there {
             inner.sync_later();
         }
-        match (&*inner.built.borrow(), self.moves()) {
-            (Some(built), true) => Some(built.place()),
+        match &*inner.built.borrow() {
+            Some(built) if inner.moves.get().is_some() => Some(inner.on_the_way(built, wanted)),
+            // It goes on the next turn.
+            Some(built) if built.item.isCollapsed() != wanted.shut => Some(built.edge()),
             _ => inner.off.get(),
         }
     }
@@ -233,7 +233,10 @@ impl Pane {
 
     /// Whether the sidebar is on its way.
     pub fn moves(&self) -> bool {
-        self.0.moves.get().is_some()
+        let built = self.0.built.borrow();
+        let shut = self.0.wanted.get().map(|it| it.shut);
+        let waits = |it: &Built| shut.is_some_and(|shut| it.item.isCollapsed() != shut);
+        self.0.moves.get().is_some() || built.as_ref().is_some_and(waits)
     }
 
     /// What the toolbar keeps in line with.
@@ -284,6 +287,27 @@ impl Inner {
         });
     }
 
+    /// Where the contents begin in the next frame. What the toolkit draws is on
+    /// screen one frame after what the system moves, so this looks ahead.
+    fn on_the_way(&self, built: &Built, wanted: Wanted) -> f32 {
+        let part = (built.edge() / wanted.width).clamp(0., 1.);
+        let way = if wanted.shut { 1. - part } else { part };
+        if way <= 0. {
+            return built.edge();
+        }
+        let now = Instant::now();
+        // The system may not have moved yet for this frame, but it is never
+        // ahead.
+        let start = now.checked_sub(motion::slid_at(way)).unwrap_or(now);
+        let start = self.began.get().map_or(start, |it| it.min(start));
+        self.began.set(Some(start));
+        let screen = self.view.window().and_then(|it| it.screen());
+        let rate = screen.map_or(60, |it| it.maximumFramesPerSecond()).max(30);
+        let ahead = Duration::from_secs_f64(1. / rate as f64);
+        let way = motion::slid(now + ahead - start);
+        wanted.width * if wanted.shut { 1. - way } else { way }
+    }
+
     /// The button is pressed.
     fn turn(&self) {
         let act = self.act.borrow().clone();
@@ -310,16 +334,17 @@ impl Inner {
                 built.item.setCollapsed(wanted.shut);
             } else {
                 self.moves.set(Some(Instant::now()));
+                self.began.take();
                 built.controller.slide();
             }
         }
         if self.moves.get().is_none() {
-            if !wanted.shut && built.place().content != wanted.width {
+            if !wanted.shut && built.edge() != wanted.width {
                 built.set_width(wanted.width);
             }
-            let place = built.place();
-            let is_right = wanted.shut || (place.content - wanted.width).abs() < 0.6;
-            let off = (!is_right).then_some(place);
+            let edge = built.edge();
+            let is_right = wanted.shut || (edge - wanted.width).abs() < 0.6;
+            let off = (!is_right).then_some(edge);
             is_changed |= self.off.replace(off) != off;
         }
         if is_changed {

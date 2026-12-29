@@ -1,7 +1,7 @@
 //! No system but macOS draws the sidebar of a window.
 
 use crate::header::Act;
-use crate::split::{Place, Wanted};
+use crate::split::Wanted;
 use gpui_kit::{App, Window};
 
 /// There is none, since [`super::header::available`] says so.
@@ -13,7 +13,7 @@ impl Pane {
         None
     }
 
-    pub fn show(&self, _: Wanted, _: Option<Act>) -> Option<Place> {
+    pub fn show(&self, _: Wanted, _: Option<Act>) -> Option<f32> {
         match *self {}
     }
 

@@ -173,11 +173,11 @@ impl Moves {
 
 /// Where the parts are, from the left edge of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Place {
-    pub sidebar: f32,
+struct Place {
+    sidebar: f32,
     /// How wide the sidebar is, also on its way.
-    pub width: f32,
-    pub content: f32,
+    width: f32,
+    content: f32,
 }
 
 /// What a sidebar of the system has to be.
@@ -221,16 +221,18 @@ impl Split {
             still: cx.reduce_motion(),
             ground: palette(cx).bg,
         };
-        let place = pane.show(wanted, act);
+        let edge = pane.show(wanted, act);
         let is_moving = pane.moves();
         if is_moving {
             window.request_animation_frame();
         }
-        let place = place.unwrap_or(Place {
-            sidebar: PANEL_GAP,
-            width: self.width - PANEL_GAP,
-            content: if self.shut { 0. } else { self.width },
-        });
+        let rest = if self.shut { 0. } else { self.width };
+        let (content, width) = (edge.unwrap_or(rest), self.width - PANEL_GAP);
+        let place = Place {
+            sidebar: content - width,
+            width,
+            content,
+        };
         let is_clear = pane.is_ready();
         Shown {
             place,
@@ -419,7 +421,7 @@ fn edge(id: SharedString, width: f32, (least, most): (f32, f32)) -> Found {
 }
 
 /// The button that hides the sidebar. As that of the system it has a capsule
-/// only without the sidebar, and gets it on the way.
+/// only without the sidebar, once that is away.
 fn toggle_button(
     label: SharedString,
     act: Act,
@@ -452,12 +454,15 @@ fn toggle_button(
         .when(!disabled, |it| {
             it.on_click(move |_, window, cx| act(window, cx))
         });
-    let ground = div().absolute().inset_0().opacity(1. - open);
+    let ground = (open <= 0.).then(|| {
+        let ground = div().absolute().inset_0();
+        glass_plate(ground, control::GLASS / 2., p, window)
+    });
     div()
         .w(px(BUTTON_WIDTH))
         .h(px(control::GLASS))
         .p(px(1.))
-        .child(glass_plate(ground, control::GLASS / 2., p, window))
+        .children(ground)
         .child(face)
 }
 
