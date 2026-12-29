@@ -2,13 +2,14 @@
 //! macOS 26: 24 points tall, a borderless translucent fill and corners of
 //! about 6 points.
 
+use crate::around;
 use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Hsla, IntoElement, LineCap, LineJoin, ParentElement as _, PathBuilder, PathStyle, Pixels,
-    Point, SharedString, StrokeOptions, Styled, TextRun, Window, black, canvas, div, hsla, point,
-    px, transparent_black, white,
+    Global, Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
+    WeakFocusHandle, Window, black, canvas, div, hsla, point, px, transparent_black, white,
 };
 
 pub const HEIGHT: f32 = 24.;
@@ -60,6 +61,43 @@ pub(crate) fn wrong_edge(radius: f32, p: &Palette) -> Div {
     outline(radius, 1., 1., p.err)
 }
 
+/// Which controls Tab stops at. It always stops at text fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabStops {
+    /// At each control.
+    #[default]
+    All,
+    /// As the user has it in the settings of macOS, under "Keyboard
+    /// navigation". On other systems, at each control.
+    System,
+    /// At text fields only, as on macOS without that setting.
+    Fields,
+}
+
+impl Global for TabStops {}
+
+impl TabStops {
+    fn all(cx: &App) -> bool {
+        match cx.try_global::<Self>().copied().unwrap_or_default() {
+            Self::All => true,
+            Self::System => crate::platform::tabs_to_all(),
+            Self::Fields => false,
+        }
+    }
+}
+
+/// Chooses which controls Tab stops at, in every window.
+pub fn set_tab_stops(stops: TabStops, cx: &mut App) {
+    cx.set_global(stops);
+    cx.refresh_windows();
+}
+
+/// Whether Tab stops at each control now, for the controls that an app draws
+/// itself. With [`TabStops::System`] the user can change that at any time.
+pub fn tabs_to_all(cx: &App) -> bool {
+    TabStops::all(cx)
+}
+
 /// The focus of the control `id`, and whether to show its ring: only when the
 /// keyboard moved it there, not after a press.
 pub fn focus(
@@ -69,18 +107,50 @@ pub fn focus(
     cx: &mut App,
 ) -> (FocusHandle, bool) {
     let handle = window.use_keyed_state((id.into(), "focus"), cx, |_, cx| cx.focus_handle());
-    let handle = handle.read(cx).clone().tab_index(0).tab_stop(enabled);
+    let handle = handle.read(cx).clone().tab_index(0);
+    let handle = handle.tab_stop(enabled && TabStops::all(cx));
     let shown = enabled
         && handle.is_focused(window)
         && window.last_input_was_keyboard()
-        && window.is_window_active();
+        && around::is_active(window);
     (handle, shown)
+}
+
+/// What got the keyboard back from what was open over it.
+struct Back(WeakFocusHandle);
+
+impl Global for Back {}
+
+/// Gives the keyboard back to what had it before a menu or a panel. A text
+/// field keeps its selection then.
+pub(crate) fn give_back(to: &FocusHandle, window: &mut Window, cx: &mut App) {
+    cx.set_global(Back(to.downgrade()));
+    window.focus(to, cx);
+}
+
+/// Whether `focus` got the keyboard from [`give_back`]. Tells it once.
+pub(crate) fn is_back(focus: &FocusHandle, cx: &mut App) -> bool {
+    let is_it = cx.try_global::<Back>().is_some_and(|it| it.0 == *focus);
+    if is_it {
+        cx.remove_global::<Back>();
+    }
+    is_it
 }
 
 /// The capsule round an item or a group of items in a toolbar. In a window that
 /// is not active it lies flat, as that of the system.
 pub fn glass<E: Styled>(element: E, p: &Palette, window: &Window) -> E {
-    let (fill, rim, shadow) = match window.is_window_active() {
+    glass_plate(element, GLASS / 2., p, window)
+        .h(px(GLASS))
+        .p(px(1.))
+        .flex_none()
+        .flex()
+        .items_center()
+}
+
+/// The ground of glass alone, with corners of that `radius`.
+pub(crate) fn glass_plate<E: Styled>(element: E, radius: f32, p: &Palette, window: &Window) -> E {
+    let (fill, rim, shadow) = match around::is_active(window) {
         true => (p.glass, p.glass_rim, glass_shadow(p)),
         false => (p.overlay(0.051, 0.094), transparent_black(), Vec::new()),
     };
@@ -93,15 +163,7 @@ pub fn glass<E: Styled>(element: E, p: &Palette, window: &Window) -> E {
         spread_radius: px(1.),
         inset: true,
     });
-    element
-        .h(px(GLASS))
-        .p(px(1.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(px(GLASS / 2.))
-        .bg(fill)
-        .shadow(shadow)
+    element.rounded(px(radius)).bg(fill).shadow(shadow)
 }
 
 /// The shadow of a capsule in a window that is active.
@@ -111,7 +173,7 @@ pub(crate) fn glass_shadow(p: &Palette) -> Vec<BoxShadow> {
 
 /// What an icon or a word in a capsule is drawn in.
 pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
-    match (disabled, window.is_window_active()) {
+    match (disabled, around::is_active(window)) {
         (true, _) => p.text_disabled,
         (false, true) => p.control_text,
         (false, false) => p.overlay(0.26, 0.278),
@@ -124,6 +186,7 @@ pub(crate) enum Float {
     Menu,
     Panel,
     Alert,
+    Sheet,
 }
 
 /// The line round what floats, and the one outside of that.
@@ -132,6 +195,45 @@ pub(crate) fn float_edges(p: &Palette) -> (Hsla, Hsla) {
         true => (hsla(0.667, 0.02, 0.335, 1.), black().opacity(0.82)),
         false => (white(), black().opacity(0.22)),
     }
+}
+
+fn float_shadows(float: Float, p: &Palette) -> Vec<BoxShadow> {
+    let (down, blur, strength) = match float {
+        Float::Menu => (4., 7.8, 0.25),
+        Float::Panel => (7.5, 5.2, 0.18),
+        Float::Alert if p.is_dark() => (13.7, 21., 0.45),
+        Float::Alert => (13.7, 21., 0.25),
+        Float::Sheet if p.is_dark() => (17.5, 18., 0.62),
+        Float::Sheet => (17.5, 18., 0.22),
+    };
+    let mut shadow = drop_shadow(float_edges(p).1, 0., 0.);
+    shadow[0].spread_radius = px(0.5);
+    shadow.extend(drop_shadow(black().opacity(strength), down, blur));
+    shadow
+}
+
+/// The line of light inside the edge of what floats.
+pub(crate) fn float_rim(radius: f32, p: &Palette) -> Div {
+    let line = div().absolute().inset_0().rounded(px(radius));
+    line.border_1().border_color(float_edges(p).0)
+}
+
+/// The shadow of what floats, as a child of it. Nothing of it is under the
+/// parent, where it would show through while that comes or goes.
+pub(crate) fn float_shadow(float: Float, radius: f32, p: &Palette) -> impl IntoElement + use<> {
+    shadow_around(radius, float_shadows(float, p))
+}
+
+/// Shadows outside of the parent only, for one that lets something through.
+pub(crate) fn shadow_around(radius: f32, shadows: Vec<BoxShadow>) -> impl IntoElement + use<> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| paint_around(bounds, radius, &shadows, window),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Puts `body` into the frame of what floats over the window: with a line of
@@ -145,38 +247,24 @@ pub(crate) fn float(
     opacity: f32,
     p: &Palette,
 ) -> Div {
-    let (rim, outer) = float_edges(p);
-    let (down, blur, strength) = match float {
-        Float::Menu => (4., 7.8, 0.25),
-        Float::Panel => (7.5, 5.2, 0.18),
-        Float::Alert if p.is_dark() => (13.7, 21., 0.45),
-        Float::Alert => (13.7, 21., 0.25),
-    };
-    let mut shadow = drop_shadow(outer, 0., 0.);
-    shadow[0].spread_radius = px(0.5);
-    shadow.extend(drop_shadow(black().opacity(strength), down, blur));
     let fill = match float {
         Float::Alert => p.bg_alert,
-        _ => p.bg_panel,
+        Float::Sheet => p.bg_popover,
+        Float::Menu | Float::Panel => p.bg_panel,
     };
-    let line = div().absolute().inset_0().rounded(px(radius));
     let frame = div()
         .relative()
         .rounded(px(radius))
         .bg(fill)
         .child(body)
-        .child(line.border_1().border_color(rim));
+        .child(float_rim(radius, p));
     if opacity >= 1. {
-        return frame.shadow(shadow);
+        return frame.shadow(float_shadows(float, p));
     }
-    let around = canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| paint_around(bounds, radius, &shadow, window),
-    );
     div()
         .relative()
         .opacity(opacity)
-        .child(around.absolute().top_0().left_0().size_full())
+        .child(float_shadow(float, radius, p))
         .child(frame)
 }
 
@@ -187,9 +275,17 @@ fn paint_around(bounds: Bounds<Pixels>, radius: f32, shadows: &[BoxShadow], wind
     let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let radius = radius.min(width / 2.).min(height / 2.);
     let corners = Corners::all(px(radius));
+    let scale = window.scale_factor();
     for area in around(width, height, radius, REACH) {
+        // The parts meet at whole pixels, else a line shows between them.
+        let whole = |it: Pixels| px((f32::from(it) * scale).round() / scale);
+        let area = area + bounds.origin;
+        let (from, to) = (area.origin, area.bottom_right());
         let mask = ContentMask {
-            bounds: area + bounds.origin,
+            bounds: Bounds::from_corners(
+                point(whole(from.x), whole(from.y)),
+                point(whole(to.x), whole(to.y)),
+            ),
         };
         window.with_content_mask(Some(mask), |window| {
             window.paint_drop_shadows(bounds, corners, shadows);
@@ -305,15 +401,25 @@ pub fn bezel<E: Styled>(element: E, p: &Palette) -> E {
     element.rounded(px(RADIUS)).bg(p.control)
 }
 
+/// Whether a key cancels: Escape, and ⌘. on a Mac.
+pub(crate) fn cancels(key: &Keystroke) -> bool {
+    let is_period = key.key == "." && key.modifiers == Modifiers::command();
+    key.key == "escape" || cfg!(target_os = "macos") && is_period
+}
+
 /// The body of a text field, with its ring while it has the keyboard. Its edge
 /// lies outside, as the ring does.
 pub fn field(focused: bool, p: &Palette) -> Div {
+    round_field(RADIUS, focused, p)
+}
+
+pub(crate) fn round_field(radius: f32, focused: bool, p: &Palette) -> Div {
     div()
         .relative()
-        .rounded(px(RADIUS))
+        .rounded(px(radius))
         .bg(p.bg_field)
-        .child(outline(RADIUS, 1., 1., p.field_border))
-        .when(focused, |it| it.child(focus_ring(RADIUS, p)))
+        .child(outline(radius, 1., 1., p.field_border))
+        .when(focused, |it| it.child(focus_ring(radius, p)))
 }
 
 /// What stands out from the ground in the accent colour. AppKit takes the
@@ -335,7 +441,7 @@ pub(crate) struct Chosen {
 }
 
 pub(crate) fn chosen(part: Part, disabled: bool, p: &Palette, window: &Window) -> Chosen {
-    let (fill, ink) = match (window.is_window_active(), disabled) {
+    let (fill, ink) = match (around::is_active(window), disabled) {
         // A little off the accent of a button.
         (true, false) => (p.accent.blend(p.overlay(0.024, 0.025)), p.on_accent),
         (true, true) => (p.accent_disabled(), p.on_accent.opacity(0.5)),
@@ -378,6 +484,8 @@ const CHOICE_UP: Points = [(1.35, 3.4), (4.18, 0.75), (7.01, 3.4)];
 const CHOICE_DOWN: Points = [(1.35, 6.76), (4.18, 9.47), (7.01, 6.76)];
 const FALLING: Points = [(4.6, 4.6), (7., 7.), (9.4, 9.4)];
 const RISING: Points = [(4.6, 9.4), (7., 7.), (9.4, 4.6)];
+const SMALL_FALLING: Points = [(5., 5.), (7., 7.), (9., 9.)];
+const SMALL_RISING: Points = [(5., 9.), (7., 7.), (9., 5.)];
 const LEVEL: Points = [(3.7, 7.), (7., 7.), (10.3, 7.)];
 const UPRIGHT: Points = [(7., 3.7), (7., 7.), (7., 10.3)];
 const STEP_UP: Points = [(1.4, 7.), (6.2, 2.), (11., 7.)];
@@ -448,6 +556,15 @@ pub(crate) fn down_arrow(color: Hsla) -> impl IntoElement {
 /// The arrow of a title that opens something.
 pub(crate) fn title_arrow(color: Hsla) -> impl IntoElement {
     mark(&[TITLE_DOWN], (8., 4.6), 1.25, color)
+}
+
+/// The cross in the disc of a button that clears a field.
+pub(crate) fn clear_cross(small: bool, color: Hsla) -> impl IntoElement {
+    let lines: &[Points] = match small {
+        true => &[SMALL_FALLING, SMALL_RISING],
+        false => &[FALLING, RISING],
+    };
+    mark(lines, (14., 14.), 1., color)
 }
 
 /// The mark that a button of a window shows while the pointer is near.

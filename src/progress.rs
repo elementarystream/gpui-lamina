@@ -1,6 +1,7 @@
 //! A bar and a ring that fill while work goes on.
 
 use crate::theme::{Palette, palette};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
@@ -39,6 +40,7 @@ impl RenderOnce for ProgressBar {
         let p = palette(cx);
         div()
             .id(self.id)
+            .test_support()
             .role(Role::ProgressIndicator)
             .aria_label(self.label)
             .w_full()

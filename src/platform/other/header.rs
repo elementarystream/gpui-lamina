@@ -1,7 +1,8 @@
 //! No system but macOS draws the header of a window.
 
-use crate::header::{Act, Header, PanelSpot};
-use gpui_kit::{App, Pixels, SharedString, Size, Window};
+use crate::header::{Act, Header, HeaderSearch, PanelSpot};
+use crate::sheet::Covered;
+use gpui_kit::{App, Div, Hsla, Pixels, SharedString, Size, Window};
 use std::time::Instant;
 
 pub(crate) fn available() -> bool {
@@ -18,11 +19,15 @@ impl Bar {
         None
     }
 
+    pub fn search(&self, _: Option<&HeaderSearch>, _: &Window, _: &App) -> Option<Div> {
+        match self.0 {}
+    }
+
     pub fn show(&self, _: Header) -> Pixels {
         match self.0 {}
     }
 
-    pub fn point_at(&self, _: Option<(SharedString, Act)>) {
+    pub fn point_at(&self, _: Option<(SharedString, Act, bool)>) {
         match self.0 {}
     }
 
@@ -43,6 +48,23 @@ impl Bar {
     }
 
     pub fn painted(&self) {
+        match self.0 {}
+    }
+}
+
+/// Nothing is over the toolkit here.
+pub(crate) struct Dim(Never);
+
+impl Dim {
+    pub fn of(_: &Window) -> Option<Self> {
+        None
+    }
+
+    pub fn is_there(&self) -> bool {
+        match self.0 {}
+    }
+
+    pub fn show(&self, _: f32, _: Hsla) -> Covered {
         match self.0 {}
     }
 }

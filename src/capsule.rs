@@ -1,18 +1,21 @@
 //! Capsules of buttons, as in a toolbar of macOS 26: those of a drawn header,
 //! and those that an app puts over its contents.
 
-use crate::control::{self, focus_ring, glass, glass_ink};
+use crate::around;
+use crate::control::{self, Part, focus_ring, glass, glass_ink};
 use crate::icons::{self, Spot};
 use crate::menu::{self, Entry, Menu, Place};
 use crate::progress::Ring;
+use crate::text::Found;
 use crate::text::tip;
 use crate::theme::{Palette, palette, size};
 use crate::{Glyph, StatusDot};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, black, div, px, rgb, white,
 };
 use std::rc::Rc;
 
@@ -58,6 +61,7 @@ impl RenderOnce for Capsule {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         glass(div(), &palette(cx), window)
             .id(self.id)
+            .test_support()
             .gap(px(GAP))
             .when_some(self.label, |it, label| {
                 it.role(Role::Toolbar).aria_label(label)
@@ -87,36 +91,54 @@ pub(crate) struct Face {
     pub dot: Option<Hsla>,
     pub color: Option<Hsla>,
     pub disabled: bool,
+    /// Whether it is on, for one that turns something on and off.
+    pub pressed: Option<bool>,
+    /// Whether it is in a header, where a label alone has less room.
+    pub in_header: bool,
 }
 
 impl Face {
     /// `is_open` tells whether what the button opens is open.
-    pub fn show(
-        self,
-        id: SharedString,
-        is_open: bool,
-        p: &Palette,
-        window: &Window,
-    ) -> Stateful<Div> {
+    pub fn show(self, id: SharedString, is_open: bool, p: &Palette, window: &Window) -> Found {
         let name = SharedString::from(format!("{id}-ground"));
         let is_disc = !self.worded && !self.has_menu && !self.is_lone;
+        let on = control::chosen(Part::Toggle, self.disabled, p, window);
+        let is_on = self.pressed == Some(true);
+        // Beside others in a capsule, an icon has a disc of its own. One that
+        // is on and alone fills its capsule.
+        let inset = match (is_disc, self.pressed) {
+            (true, _) => 3.,
+            (false, Some(_)) => -1.,
+            (false, None) => 0.,
+        };
         let ground = div()
             .id("ground")
             .absolute()
-            // Beside others in a capsule, an icon has a disc of its own.
-            .inset(px(if is_disc { 3. } else { 0. }))
-            .rounded(px(BUTTON / 2.))
+            .inset(px(inset))
+            .rounded(px(BUTTON / 2. - inset))
             .when(is_open, |it| it.bg(held(p)))
-            .when(!is_open && !self.disabled, |it| {
+            .when(is_on, |it| it.bg(on.fill))
+            .when(self.pressed.is_some() && !self.disabled, |it| {
+                let (rest, fill) = match is_on {
+                    true => (on.fill, held_accent(on.fill, p)),
+                    false => (p.hover, held(p)),
+                };
+                // Without a style for the pointer it would not hear of a press.
+                it.group_hover(name.clone(), move |style| style.bg(rest))
+                    .group_active(name.clone(), move |style| style.bg(fill))
+            })
+            .when(!is_open && !self.disabled && self.pressed.is_none(), |it| {
                 let it = it.group_hover(name.clone(), |style| style.bg(p.hover));
                 // A native menu takes the release of the button.
                 it.when(!(self.has_menu && menu::is_native()), |it| {
                     it.group_active(name.clone(), |style| style.bg(held(p)))
                 })
             });
+        let plain = glass_ink(self.disabled, p, window);
         let color = match self.color {
-            Some(color) if !self.disabled && window.is_window_active() => color,
-            _ => glass_ink(self.disabled, p, window),
+            Some(color) if !self.disabled && around::is_active(window) => color,
+            _ if is_on && around::is_active(window) => on.ink,
+            _ => plain,
         };
         let has_icon = self.icon.is_some() || self.ring.is_some();
         let (icon, lack) = match (self.ring, self.icon) {
@@ -138,7 +160,8 @@ impl Face {
         };
         div()
             .id(id)
-            .group(name)
+            .test_support()
+            .group(name.clone())
             .relative()
             .flex_none()
             .h(px(BUTTON))
@@ -150,6 +173,7 @@ impl Face {
             .text_size(px(size::BASE))
             .whitespace_nowrap()
             .map(|it| match (self.worded, self.has_menu) {
+                _ if self.in_header && !has_icon && !self.has_menu => it.px(px(7.25)),
                 (false, false) => it.min_w(px(BUTTON)),
                 (true, menu) => it.pl(px(if has_icon { 7.5 } else { 11. })).pr(px(if menu {
                     8.
@@ -214,6 +238,14 @@ fn badge(count: usize, p: &Palette) -> Div {
 /// The fill of a button while its menu is open or while it is held down.
 pub(crate) fn held(p: &Palette) -> Hsla {
     p.overlay(0.069, 0.118)
+}
+
+/// The fill of a toggle that is on while it is held down.
+fn held_accent(fill: Hsla, p: &Palette) -> Hsla {
+    match p.is_dark() {
+        true => fill.blend(white().opacity(0.2)),
+        false => fill.blend(black().opacity(0.17)),
+    }
 }
 
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

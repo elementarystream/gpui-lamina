@@ -1,15 +1,18 @@
 //! Alerts: a short question or message over a window, which waits for the
 //! answer. macOS shows its own; elsewhere GPUI draws one with the same
-//! measures. `LAMINA_ALERT=drawn` chooses the second one on every system.
+//! measures. `LAMINA_ALERT=drawn` or [`crate::draw_all`] chooses the second one
+//! on every system.
 
 use crate::Button;
 use crate::control::{self, Float, float};
+use crate::drawn::is_drawn;
 use crate::menu::Action;
 use crate::motion::{Kind as Way, Look};
 use crate::platform;
 use crate::sheet::{MARGIN, RADIUS, veil};
 use crate::stay::Stay;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -44,7 +47,7 @@ const LEAST_BUTTON: f32 = 91.;
 
 /// Whether the system shows the alerts.
 pub fn is_native() -> bool {
-    cfg!(target_os = "macos") && std::env::var("LAMINA_ALERT").map_or(true, |it| it != "drawn")
+    cfg!(target_os = "macos") && !is_drawn("LAMINA_ALERT")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,7 +214,7 @@ impl RenderOnce for Alert {
         });
         if !is_native() {
             let stage = stay.read(cx).stage.clone();
-            let look = stage.look(Way::Alert, window);
+            let look = stage.look(Way::Alert, window, cx);
             // As that of the system, it is gone before the answer has its
             // effect.
             let answer: Answer = Rc::new(move |number, window, cx| {
@@ -359,6 +362,7 @@ impl Alert {
         let own = focus.clone();
         let body = div()
             .id(self.id.clone())
+            .test_support()
             .role(Role::AlertDialog)
             .aria_label(self.title)
             .aria_description(self.text)
@@ -368,7 +372,7 @@ impl Alert {
                 // Nothing under the veil gets a key.
                 cx.stop_propagation();
                 let number = match event.keystroke.key.as_str() {
-                    "escape" => cancel,
+                    _ if control::cancels(&event.keystroke) => cancel,
                     // On a button, Return is for the button.
                     "enter" if own.is_focused(window) => default,
                     _ => return,
@@ -391,7 +395,7 @@ impl Alert {
             .focus_trap(self.id, focus);
         let radius = RADIUS * look.scale;
         let alert = float(body, Float::Alert, radius, look.opacity, &p);
-        veil(alert, look.veil, &p).into_any_element()
+        veil(alert, look.veil, &p, window, cx).into_any_element()
     }
 }
 

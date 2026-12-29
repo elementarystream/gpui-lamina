@@ -7,6 +7,7 @@ use crate::popover::RADIUS;
 use crate::sign::Tone;
 use crate::theme::{palette, size};
 use crate::{Glyph, IconButton};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -129,6 +130,7 @@ impl RenderOnce for Message {
         });
         div()
             .id(self.id)
+            .test_support()
             .role(Role::Alert)
             .aria_label(spoken)
             .px(px(14.))
@@ -175,6 +177,7 @@ impl RenderOnce for Floating {
         let p = palette(cx);
         let body = div()
             .id(self.id)
+            .test_support()
             .occlude()
             .w(px(self.width))
             .overflow_x_hidden()

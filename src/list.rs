@@ -1,11 +1,13 @@
 //! The rows of a list or a sidebar.
 
 use crate::Glyph;
+use crate::around;
 use crate::control::{self, focus_ring};
 use crate::icons::{self, Icon, Spot, icon};
 use crate::sign::Tone;
 use crate::text::tip;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -129,7 +131,7 @@ impl RenderOnce for ListRow {
         let pressable = self.click.is_some() && !self.disabled;
         let (focus, ring) = control::focus(self.id.clone(), pressable, window, cx);
         // The colour goes in a window that is not active.
-        let is_active = window.is_window_active() && !self.is_resting;
+        let is_active = around::is_active(window) && !self.is_resting;
         let (ground, mark) = match (self.is_selected, is_active) {
             (false, _) => (None, p.text2),
             (true, true) => (Some(p.accent_tint), p.accent_text),
@@ -179,6 +181,7 @@ impl RenderOnce for ListRow {
             }));
         div()
             .id(self.id)
+            .test_support()
             .role(Role::ListItem)
             .aria_label(self.name)
             .aria_selected(self.is_selected)

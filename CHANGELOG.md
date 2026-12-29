@@ -1,0 +1,52 @@
+# Changelog
+
+What changes for the apps that use this crate, and for the people who use those apps.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- `Header`: a search field, tabs, buttons with a text or a pressed state, and a title in the middle.
+- `SearchField`, small text fields, `Spinner`, and more options for choices and other form controls.
+- `MenuHandle` opens a menu from code and changes it while it is open.
+- `Sheet`: without an icon, with a control beside the title, and with a body that scrolls. `sheet::leave` lets one go with its motion.
+- `WindowFrames` remembers where the windows of an app were.
+- `set_words` lets the controls and the menu bar speak another language.
+- `set_tab_stops` chooses the controls at which Tab stops.
+- `blur_behind` and `sidebar_ground` for a sidebar that lets through what is behind the window.
+- For UI tests: `draw_all`, and controls that can be found by their id with `test-support` of `gpui-kit`.
+
+### Changed
+
+- **Breaking:** `Choice` has private fields now. Make one with `Choice::new` in place of `Choice { .. }`.
+- On macOS, a `Sheet` is one of the system. `LAMINA_SHEET=drawn` or `draw_all` keeps the drawn one.
+- Return submits a sheet also after a press on one of its controls.
+- On macOS, ⌘. cancels as Escape does.
+- A switch turns into a lens while it is held, as on macOS 26.
+- The header that GPUI draws has a `»` menu for the buttons without room, too.
+
+### Fixed
+
+- A title with a menu could crash the app from the `»` menu of the macOS toolbar.
+- That menu could show old entries.
+- The macOS toolbar stayed bright under a sheet.
+
+## [0.1.1] - 2026-12-28
+
+### Fixed
+
+- Windows: the fonts are those of the system, and code has a font of equal widths.
+- Windows: the title in the header was cut off at the bottom with a Korean system font.
+- macOS: the panels of the header were dark in an inactive window of a light app.
+- macOS: the panels of the header came and went at once, without the motion of the system.
+
+## [0.1.0] - 2026-12-27
+
+First release.
+
+[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.2.0...next
+[0.2.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/elementarystream/gpui-lamina/releases/tag/v0.1.0

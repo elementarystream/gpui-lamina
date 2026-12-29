@@ -2,6 +2,7 @@
 //! only binds the keys.
 
 use crate::platform;
+use crate::words::{MenuBarWords, fill, words};
 use gpui_kit::component::input;
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 
@@ -21,57 +22,60 @@ actions!(
     ]
 );
 
-const WINDOW: &str = "Window";
-const HELP: &str = "Help";
-
 /// Installs the menu bar of the app `name` with the app's own `menus` between
-/// Edit and Window, and the handlers of the items that every app has.
+/// Edit and Window, and the handlers of the items that every app has. The words
+/// are those of [`crate::Words`].
 pub fn install(name: &'static str, version: &'static str, menus: Vec<Menu>, cx: &mut App) {
     platform::keep_own_full_screen_item();
     bind(name, version, cx);
-    let mut bar = vec![app_menu(name), edit_menu()];
+    let words = words(cx).menu_bar;
+    let mut bar = vec![app_menu(name, &words), edit_menu(&words)];
     bar.extend(menus);
-    bar.push(window_menu());
-    bar.push(Menu::new(HELP));
+    bar.push(window_menu(&words));
+    bar.push(Menu::new(words.help.clone()));
     cx.set_menus(bar);
-    platform::adopt_menus(WINDOW, HELP);
+    platform::adopt_own_menus(&words);
 }
 
-fn app_menu(name: &str) -> Menu {
+fn app_menu(name: &str, words: &MenuBarWords) -> Menu {
     Menu::new(name.to_owned()).items([
-        MenuItem::action(format!("About {name}"), About),
+        MenuItem::action(fill(&words.about, name), About),
         MenuItem::separator(),
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::os_submenu(words.services.clone(), SystemMenuType::Services),
         MenuItem::separator(),
-        MenuItem::action(format!("Hide {name}"), Hide),
-        MenuItem::action("Hide Others", HideOthers),
-        MenuItem::action("Show All", ShowAll),
+        MenuItem::action(fill(&words.hide, name), Hide),
+        MenuItem::action(words.hide_others.clone(), HideOthers),
+        MenuItem::action(words.show_all.clone(), ShowAll),
         MenuItem::separator(),
-        MenuItem::action(format!("Quit {name}"), Quit),
+        MenuItem::action(fill(&words.quit, name), Quit),
     ])
 }
 
-fn edit_menu() -> Menu {
-    Menu::new("Edit").items([
-        MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
-        MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+fn edit_menu(words: &MenuBarWords) -> Menu {
+    Menu::new(words.edit.clone()).items([
+        MenuItem::os_action(words.undo.clone(), input::Undo, OsAction::Undo),
+        MenuItem::os_action(words.redo.clone(), input::Redo, OsAction::Redo),
         MenuItem::separator(),
-        MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
-        MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
-        MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
-        MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        MenuItem::os_action(words.cut.clone(), input::Cut, OsAction::Cut),
+        MenuItem::os_action(words.copy.clone(), input::Copy, OsAction::Copy),
+        MenuItem::os_action(words.paste.clone(), input::Paste, OsAction::Paste),
+        MenuItem::os_action(
+            words.select_all.clone(),
+            input::SelectAll,
+            OsAction::SelectAll,
+        ),
     ])
 }
 
-fn window_menu() -> Menu {
-    Menu::new(WINDOW).items([
-        MenuItem::action("Minimize", Minimize),
-        MenuItem::action("Zoom", Zoom),
-        MenuItem::action("Enter Full Screen", FullScreen),
+fn window_menu(words: &MenuBarWords) -> Menu {
+    Menu::new(words.window.clone()).items([
+        MenuItem::action(words.minimize.clone(), Minimize),
+        MenuItem::action(words.zoom.clone(), Zoom),
+        MenuItem::action(words.full_screen.clone(), FullScreen),
         MenuItem::separator(),
-        MenuItem::action("Close Window", CloseWindow),
+        MenuItem::action(words.close_window.clone(), CloseWindow),
         MenuItem::separator(),
-        MenuItem::action("Bring All to Front", BringAllToFront),
+        MenuItem::action(words.bring_all_to_front.clone(), BringAllToFront),
     ])
 }
 

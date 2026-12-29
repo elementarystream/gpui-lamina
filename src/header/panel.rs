@@ -4,11 +4,13 @@
 
 use super::drawn::Spots;
 use super::{HEIGHT, HeaderPanel, State};
+use crate::control;
 use crate::menu;
 use crate::motion::{Kind, Look, Stage, gently};
 use crate::platform::header::Bar;
 use crate::popover::{Arrow, Layer, beside, cover, framed};
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -75,7 +77,9 @@ pub(super) fn follow(
         }
         None => {
             if let Some(before) = before {
-                window.defer(cx, move |window, cx| window.focus(&before, cx));
+                window.defer(cx, move |window, cx| {
+                    control::give_back(&before, window, cx)
+                });
             }
         }
     }
@@ -102,6 +106,7 @@ fn body(
     let stays = panel.stays;
     div()
         .id("panel")
+        .test_support()
         .role(Role::Dialog)
         .occlude()
         .w(px(panel.width))
@@ -115,7 +120,7 @@ fn body(
             }
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
+            if control::cancels(&event.keystroke) {
                 escape(window, cx);
                 cx.stop_propagation();
             }
@@ -138,7 +143,7 @@ pub(super) fn go_gently(panel: &mut HeaderPanel, state: &Entity<State>, cx: &App
             if let Some(before) = &before
                 && focus.contains_focused(window, cx)
             {
-                window.focus(before, cx);
+                control::give_back(before, window, cx);
             }
         }
     };
@@ -165,13 +170,14 @@ pub(super) fn drawn(
             true
         }
     };
-    let look = open.stage.look(Kind::Popover, window);
+    let look = open.stage.look(Kind::Popover, window, cx);
     let body = body(panel, open, leaves, window.viewport_size().height, cx);
     let (child, frame) = framed(body, look, &p);
     let layer = Layer {
         child,
         frame,
-        in_system_frame: false,
+        system_frame: None,
+        is_beyond: false,
         look,
         place: Box::new(move |_, size, window, _| {
             let button = spots.of(&id)?;
@@ -206,7 +212,7 @@ pub(super) fn native(
     // The contents wait for the frame, which the system lets grow.
     let look = match bar.frame_since(&id) {
         Some(came) => {
-            let (look, left) = open.stage.look_in_place(came, Kind::Popover, window);
+            let (look, left) = open.stage.look_in_place(came, Kind::Popover, window, cx);
             if open.stage.goes() {
                 // Both fade where they are. The system would let its frame go
                 // by itself too, but it moves the contents to another place.
@@ -220,7 +226,7 @@ pub(super) fn native(
     let layer = Layer {
         child: div().opacity(look.opacity).child(body).into_any_element(),
         place: Box::new(move |_, size, _, _| placed.panel(size)),
-        in_system_frame: true,
+        system_frame: Some(Kind::LARGEST),
         look,
         painted: Box::new(move || painted.painted()),
         first,

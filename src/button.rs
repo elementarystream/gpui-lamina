@@ -1,10 +1,12 @@
 //! Push buttons, words that act as one, and the borderless buttons of toolbars and rows.
 
 use crate::Glyph;
+use crate::around;
 use crate::control;
 use crate::icons::{Spot, mark};
 use crate::text::tip;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -134,7 +136,7 @@ impl RenderOnce for Button {
         let (fill, pressed, text) = match self.kind {
             Kind::Plain => (p.control, p.control_pressed, p.control_text),
             // As AppKit, none stands out in a window that is not active.
-            Kind::Primary if !window.is_window_active() => {
+            Kind::Primary if !around::is_active(window) => {
                 (p.control, p.control_pressed, p.control_text)
             }
             Kind::Primary => (p.accent, p.accent_pressed(), p.on_accent),
@@ -161,6 +163,7 @@ impl RenderOnce for Button {
         });
         div()
             .id(self.id)
+            .test_support()
             .role(Role::Button)
             .aria_label(self.label.clone())
             .aria_disabled(self.disabled)
@@ -208,11 +211,13 @@ pub struct IconButton {
     is_active: bool,
     is_small: bool,
     disabled: bool,
+    tip: Option<SharedString>,
     click: Option<Click>,
 }
 
 impl IconButton {
-    /// `label` is the tooltip and what a screen reader says.
+    /// `label` is what a screen reader says, and the tooltip without
+    /// [`Self::tip`].
     pub fn new(
         id: impl Into<ElementId>,
         icon: impl Into<Glyph>,
@@ -226,6 +231,7 @@ impl IconButton {
             is_active: false,
             is_small: false,
             disabled: false,
+            tip: None,
             click: None,
         }
     }
@@ -238,6 +244,12 @@ impl IconButton {
     /// Whether what the button turns on is on.
     pub fn active(mut self, active: bool) -> Self {
         self.is_active = active;
+        self
+    }
+
+    /// A tooltip that differs from the label, for example with the shortcut.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -272,6 +284,7 @@ impl RenderOnce for IconButton {
         };
         div()
             .id(self.id)
+            .test_support()
             .role(Role::Button)
             .aria_label(self.label.clone())
             .aria_disabled(self.disabled)
@@ -283,7 +296,7 @@ impl RenderOnce for IconButton {
             .when(self.is_active, |it| it.bg(p.pressed))
             .rounded(px(control::RADIUS))
             .child(mark(self.icon, Spot::Button, color, window).element)
-            .tooltip(tip(self.label))
+            .tooltip(tip(self.tip.unwrap_or(self.label)))
             .track_focus(&focus)
             .when(ring, |it| {
                 it.child(control::focus_ring(control::RADIUS, &p))
@@ -354,6 +367,7 @@ impl RenderOnce for LinkButton {
         };
         div()
             .id(self.id)
+            .test_support()
             .role(Role::Link)
             .aria_label(self.label.clone())
             .aria_disabled(self.disabled)

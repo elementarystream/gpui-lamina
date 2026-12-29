@@ -1,6 +1,6 @@
 //! Shows every control. `LAMINA_THEME=dark` shows them on a dark window, and
-//! `LAMINA_HEADER=drawn` and `LAMINA_MENU=drawn` show the header and the menus
-//! of the systems that have none.
+//! `LAMINA_HEADER=drawn`, `LAMINA_MENU=drawn` and `LAMINA_SHEET=drawn` show the
+//! header, the menus and the sheets of the systems that have none.
 
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
@@ -13,11 +13,13 @@ use gpui_lamina::form::Choice;
 use gpui_lamina::theme::size;
 use gpui_lamina::{
     Alert, Badge, Button, Capsule, CapsuleButton, Checkbox, Entry, Floating, Glyph, Group, Header,
-    HeaderButton, HeaderPanel, HeaderTitle, Icon, IconButton, LinkButton, ListRow, MenuButton,
-    Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio, RadioGroup, Row,
-    Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea, TextField, Tone, Tooltip,
-    WindowControls, icon, icons::Icons, menu, menu_bar, palette, section_label, spinner, theme,
+    HeaderButton, HeaderPanel, HeaderSearch, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton,
+    ListRow, MenuButton, Message, Notice, PathField, Popover, PopupButton, ProgressBar, Radio,
+    RadioGroup, Row, SearchField, Segmented, Sheet, Slider, StatusDot, Stepper, Switch, TextArea,
+    TextField, Tone, Tooltip, WindowControls, icon, icons::Icons, menu, menu_bar, palette,
+    section_label, sheet, spinner, theme,
 };
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Speed {
@@ -49,6 +51,10 @@ struct Gallery {
     folder: Entity<InputState>,
     copy: Entity<InputState>,
     name: Entity<InputState>,
+    search: Entity<InputState>,
+    find: Entity<InputState>,
+    long: Entity<InputState>,
+    is_shown: bool,
     fixed: Entity<InputState>,
     path: Entity<InputState>,
     notes: Entity<TextareaState>,
@@ -78,6 +84,13 @@ impl Gallery {
             folder: cx.new(|cx| InputState::new(window, cx).placeholder("Folder")),
             copy: cx.new(|cx| InputState::new(window, cx).default_value("Example copy")),
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
+            find: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
+            long: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("/Users/somebody/Documents/disk image.iso")
+            }),
+            is_shown: true,
             fixed: cx.new(|cx| InputState::new(window, cx).default_value("Fixed")),
             notes: cx
                 .new(|cx| TextareaState::new(window, cx).default_value("First line\nSecond line")),
@@ -156,6 +169,15 @@ impl Gallery {
                 .worded()
                 .on_click(act(cx, |this, cx| this.open(Under::Notes, cx)))
                 .panel(self.panel(Under::Notes, cx))])
+            .group([HeaderButton::text("connect", "Connect")
+                .on_click(act(cx, |this, cx| this.say("Connect", cx)))])
+            .group([HeaderButton::new("details", Icon::PanelRight, "Details")
+                .pressed(self.is_shown)
+                .on_click(act(cx, |this, cx| {
+                    this.is_shown = !this.is_shown;
+                    cx.notify();
+                }))])
+            .search(HeaderSearch::new(&self.find, "Search"))
             .disabled(self.sheet.is_some())
     }
 
@@ -288,6 +310,10 @@ impl Gallery {
                 .child(Button::new("form", "Settings…").on_click(
                     cx.listener(|this, _, window, cx| this.show(Open::Settings, window, cx)),
                 ))
+                .child(
+                    Button::new("preferences", "Preferences…")
+                        .on_click(|_, _, cx| Preferences::open(cx)),
+                )
                 .child(Button::new("off", "Disabled").disabled(true))
                 .into_any_element(),
             row("Large")
@@ -461,6 +487,10 @@ impl Gallery {
                         .disabled(true),
                 )
                 .into_any_element(),
+            row("Small fields")
+                .child(TextField::new(&self.name, "Name").width(110.).small())
+                .child(SearchField::new(&self.search, "Search").width(130.).small())
+                .into_any_element(),
             row("Stepper")
                 .child(Stepper::new(
                     "count",
@@ -501,6 +531,37 @@ impl Gallery {
                     speeds(),
                     choose(),
                 ))
+                .into_any_element(),
+            row("Not all of them")
+                .child(Segmented::new(
+                    "some-segments",
+                    "Speed",
+                    self.speed,
+                    some_speeds(),
+                    choose(),
+                ))
+                .child(PopupButton::new(
+                    "some",
+                    "Speed",
+                    self.speed,
+                    some_speeds(),
+                    choose(),
+                ))
+                .into_any_element(),
+            row("In columns")
+                .child(
+                    div().w(px(220.)).child(
+                        RadioGroup::new("columns", "Speed", self.speed, some_speeds(), choose())
+                            .columns(2),
+                    ),
+                )
+                .into_any_element(),
+            row("A text for a long one")
+                .child(
+                    TextField::new(&self.long, "File")
+                        .width(150.)
+                        .shown("/Users/…/disk image.iso"),
+                )
                 .into_any_element(),
             row("Radio buttons")
                 .items_start()
@@ -630,7 +691,8 @@ impl Gallery {
                 this.say("Closed", cx);
             })
         };
-        let (escape, done) = (close(), close());
+        let escape = Rc::new(close());
+        let done = escape.clone();
         let sound = Row::new("Sound")
             .note("What the machine plays")
             .control(self.switch("sound", cx));
@@ -648,11 +710,17 @@ impl Gallery {
             .width(560.)
             .content(330., content)
             .leading(Button::new("defaults", "Defaults"))
-            .on_dismiss(move |window, cx| escape((), window, cx))
+            .on_dismiss(move |window, cx| {
+                let escape = escape.clone();
+                sheet::leave(window, cx, move |window, cx| escape((), window, cx));
+            })
             .button(
                 Button::new("done", "Done")
                     .primary()
-                    .on_click(move |_, window, cx| done((), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        let done = done.clone();
+                        sheet::leave(window, cx, move |window, cx| done((), window, cx));
+                    }),
             )
     }
 }
@@ -663,6 +731,17 @@ fn act(
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     let act = cx.processor(move |this: &mut Gallery, (), _, cx| act(this, cx));
     move |window, cx| act((), window, cx)
+}
+
+fn some_speeds() -> [Choice<Speed>; 3] {
+    [
+        Choice::new(Speed::Slow, "Slow").tone(Tone::Danger),
+        Choice::new(Speed::Normal, "Normal"),
+        Choice::new(Speed::Fast, "Fast")
+            .separated()
+            .disabled(true)
+            .tip("Not on this machine"),
+    ]
 }
 
 fn speeds() -> [Choice<Speed>; 3] {
@@ -745,6 +824,51 @@ impl Render for Gallery {
                 Open::Question => self.question(cx).into_any_element(),
                 Open::Settings => self.settings(cx).into_any_element(),
             }))
+    }
+}
+
+/// A window with tabs in its header.
+struct Preferences {
+    page: SharedString,
+}
+
+impl Preferences {
+    fn open(cx: &mut App) {
+        let bounds = Bounds::centered(None, area(px(520.), px(260.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(Header::title_bar_with_tabs("Preferences")),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |_, cx| {
+            cx.new(|_| Self {
+                page: "general".into(),
+            })
+        })
+        .detach();
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let choose = cx.processor(|this: &mut Self, page, _, cx| {
+            this.page = page;
+            cx.notify();
+        });
+        let tabs = [
+            HeaderTab::new("general", Icon::Settings, "General"),
+            HeaderTab::new("folders", Icon::Folder, "Folders"),
+            HeaderTab::new("snapshots", Icon::Layers, "Snapshots"),
+        ];
+        div()
+            .size_full()
+            .bg(p.bg)
+            .text_color(p.text)
+            .text_size(px(size::BASE))
+            .font(theme(cx).ui_font())
+            .child(Header::new("preferences").tabs(self.page.clone(), tabs, choose))
+            .child(div().p(px(28.)).child(format!("Page: {}", self.page)))
     }
 }
 

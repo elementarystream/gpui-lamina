@@ -2,6 +2,7 @@
 //! which the toolkit carries. An app adds others with [`Icons::and`] and names
 //! them with [`Glyph::new`].
 
+use crate::drawn::is_drawn;
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{
     AnyElement, AssetSource, Hsla, IntoElement as _, ParentElement as _, Pixels, Point,
@@ -21,6 +22,7 @@ icon_assets!(
         Cable,
         Camera,
         Car,
+        ChevronsRight,
         CircleDashed,
         CirclePause,
         CirclePlay,
@@ -127,6 +129,11 @@ fn symbol(icon: Icon) -> Option<&'static str> {
         Icon::Cable => "cable.connector",
         Icon::Camera => "camera",
         Icon::Car => "car",
+        Icon::Check => "checkmark",
+        Icon::ChevronDown => "chevron.down",
+        Icon::ChevronLeft => "chevron.left",
+        Icon::ChevronRight => "chevron.right",
+        Icon::ChevronUp => "chevron.up",
         Icon::CircleAlert => "exclamationmark.circle",
         Icon::Cpu => "cpu",
         Icon::Ellipsis => "ellipsis",
@@ -137,12 +144,14 @@ fn symbol(icon: Icon) -> Option<&'static str> {
         Icon::Image => "photo",
         Icon::MapPin => "mappin",
         Icon::PanelLeft => "sidebar.left",
+        Icon::Minus => "minus",
         Icon::Pause => "pause",
         Icon::Play => "play",
         Icon::Plug => "powerplug",
         Icon::Plus => "plus",
         Icon::Power => "power",
         Icon::RotateCcw => "arrow.counterclockwise",
+        Icon::Search => "magnifyingglass",
         Icon::Settings => "gearshape",
         Icon::Settings2 => "slider.horizontal.3",
         Icon::SkipBack => "backward.end",
@@ -154,6 +163,7 @@ fn symbol(icon: Icon) -> Option<&'static str> {
         Icon::Video => "video",
         Icon::Volume2 => "speaker.wave.2",
         Icon::Wrench => "wrench.adjustable",
+        Icon::X => "xmark",
         _ => return None,
     })
 }
@@ -229,6 +239,11 @@ pub(crate) enum Spot {
     /// A row of a list.
     List,
     Bar,
+    /// Over the name of a tab in a header.
+    Tab,
+    /// In a search field, and in a small one.
+    Field,
+    SmallField,
 }
 
 impl Spot {
@@ -239,14 +254,21 @@ impl Spot {
             Self::Button => 14.,
             Self::List => 18.,
             Self::Bar => 19.,
+            Self::Tab => 24.,
+            Self::Field => 14.5,
+            Self::SmallField => 12.,
         }
     }
 }
 
 /// Whether the symbols of the system stand in for the icons.
-fn has_symbols() -> bool {
-    static DRAWN: OnceLock<bool> = OnceLock::new();
-    !DRAWN.get_or_init(|| std::env::var("LAMINA_ICONS").is_ok_and(|it| it == "drawn"))
+pub(crate) fn has_symbols() -> bool {
+    if cfg!(not(target_os = "macos")) {
+        return false;
+    }
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    // Asked for each icon of each frame.
+    !*ASKED.get_or_init(|| is_drawn("LAMINA_ICONS"))
 }
 
 /// The icon of a control: the symbol of the system where it has one, else the

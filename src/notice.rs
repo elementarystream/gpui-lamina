@@ -4,6 +4,7 @@ use crate::Glyph;
 use crate::icons::{Icon, icon};
 use crate::sign::Tone;
 use crate::theme::{palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -110,6 +111,7 @@ impl RenderOnce for Notice {
             .child(
                 div()
                     .id(self.id)
+                    .test_support()
                     .role(Role::Alert)
                     .aria_label(spoken)
                     .flex_1()

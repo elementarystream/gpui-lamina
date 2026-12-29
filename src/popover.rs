@@ -1,20 +1,22 @@
 //! A panel with an arrow beside what opened it, as a popover of macOS 26. It
 //! takes no room and lies over the rest of the window.
 
-use crate::control::{Float, float, float_edges};
+use crate::around::Around;
+use crate::control::{self, Float, float, float_edges};
 use crate::header::PanelSpot;
 use crate::menu;
 use crate::motion::{Close, Kind, Look};
 use crate::stay::Stay;
 use crate::theme::{Palette, palette, size};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ContentMask, Div, Element, ElementId, FocusHandle, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId,
-    ParentElement, Path, PathBuilder, Pixels, Point, Position, RenderOnce, Role, SharedString,
-    Size, StatefulInteractiveElement as _, Style, Styled as _, Window, black, deferred, div, fill,
-    point, px, relative,
+    AnyElement, App, Bounds, ContentMask, Div, Edges, Element, ElementId, FocusHandle,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    LayoutId, ParentElement, Path, PathBuilder, Pixels, Point, Position, RenderOnce, Role,
+    SharedString, Size, StatefulInteractiveElement as _, Style, Styled as _, Window, black,
+    deferred, div, fill, point, px, relative,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,6 +24,8 @@ use std::rc::Rc;
 pub(crate) const RADIUS: f32 = 20.;
 /// The least room between a panel and the edges of the window.
 const MARGIN: f32 = 8.;
+/// How far the shadow of a panel reaches, and more.
+const SHADOW: f32 = 60.;
 /// Between a control and its panel, for the arrow.
 const GAP: f32 = 13.;
 
@@ -130,7 +134,7 @@ impl RenderOnce for Popover {
             (
                 stay.focus.clone(),
                 stay.entered.clone(),
-                stay.stage.look(Kind::Popover, window),
+                stay.stage.look(Kind::Popover, window, cx),
                 stay.stage.goes(),
                 stay.gently(Kind::Popover, self.close),
             )
@@ -145,6 +149,7 @@ impl RenderOnce for Popover {
         let marked = button.clone();
         let panel = div()
             .id(self.id.clone())
+            .test_support()
             .role(Role::Dialog)
             .when_some(self.label, |it, label| it.aria_label(label))
             .occlude()
@@ -166,9 +171,12 @@ impl RenderOnce for Popover {
                 outside(window, cx);
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
+                if control::cancels(&event.keystroke) {
                     escape(window, cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "enter" {
+                    // A sheet that it is in leaves this one to the panel.
+                    window.prevent_default();
                 }
             })
             .children(self.children)
@@ -176,11 +184,14 @@ impl RenderOnce for Popover {
             // Tab goes round in the panel, so that Escape still reaches it.
             .focus_trap(self.id, &focus);
         let above = self.above;
+        // A sheet of the system shows nothing beyond its edges.
+        let is_beyond = Around::now().is_native;
         let (child, frame) = framed(panel, look, &p);
         let layer = Layer {
             child,
             frame,
-            in_system_frame: false,
+            system_frame: None,
+            is_beyond,
             look,
             place: Box::new(move |bounds, size, window, _| {
                 // The room beside the control is known from the next frame on.
@@ -201,7 +212,11 @@ impl RenderOnce for Popover {
             first: Some(first),
             entered,
         };
-        deferred(layer).with_priority(1)
+        let layer = deferred(layer).with_priority(1);
+        match is_beyond {
+            true => layer.beyond_window(),
+            false => layer,
+        }
     }
 }
 
@@ -347,7 +362,8 @@ impl Default for Layer {
             painted: Box::new(|| {}),
             arrow: Arrow::default(),
             frame: None,
-            in_system_frame: false,
+            system_frame: None,
+            is_beyond: false,
             look: Look::STILL,
             first: None,
             entered: Rc::default(),
@@ -364,8 +380,12 @@ pub(crate) struct Layer {
     pub arrow: Arrow,
     /// What is behind the child while the panel comes or goes.
     pub frame: Option<Frame>,
-    /// The system draws the frame and the arrow, which grow by themselves.
-    pub in_system_frame: bool,
+    /// The system draws the frame and the arrow, which grow by themselves, at
+    /// most to that scale. One that does not grow shows no more than what is
+    /// within it.
+    pub system_frame: Option<f32>,
+    /// It leaves the window, or the sheet that it is in.
+    pub is_beyond: bool,
     pub look: Look,
     /// What gets the keyboard once the panel is there.
     pub first: Option<FocusHandle>,
@@ -447,17 +467,29 @@ impl Element for Layer {
             frame.prepaint_as_root(panel.origin, panel.size.into(), window, cx);
             frame
         });
-        let reach = self.in_system_frame.then(|| {
+        let reach = self.system_frame.map(|most| {
             let arrow = spot.arrow.unwrap_or(panel.center().x);
             let tip = point(arrow, panel.top() - px(Arrow::HEIGHT));
-            let largest = panel.union(&grown(panel, tip, Kind::LARGEST));
+            let largest = panel.union(&grown(panel, tip, most));
             panel = grown(panel, tip, self.look.scale);
-            largest
+            Bounds::new(largest.origin, largest.size.map(|it| it.ceil()))
+        });
+        let is_still = self.look.is_still() && self.system_frame != Some(1.);
+        let is_moving = frame.is_some() || (reach.is_some() && !is_still);
+        let reach = reach.or_else(|| {
+            let at = spot.arrow.filter(|_| self.is_beyond)?;
+            let still = Bounds::new(spot.origin, size);
+            let tip = match spot.is_above {
+                true => point(at, still.bottom() + px(Arrow::HEIGHT)),
+                false => point(at, still.top() - px(Arrow::HEIGHT)),
+            };
+            let largest = still.union(&grown(still, tip, Kind::LARGEST));
+            Some(largest.extend(Edges::all(px(SHADOW))))
         });
         let placed = Placed {
             spot,
             panel,
-            is_moving: frame.is_some() || (reach.is_some() && !self.look.is_still()),
+            is_moving,
             frame,
             reach,
         };
@@ -498,7 +530,7 @@ impl Element for Layer {
         }
         window.with_content_mask(placed.mask(), |window| self.child.paint(window, cx));
         let spot = placed.spot;
-        if let Some(arrow) = spot.arrow.filter(|_| !self.in_system_frame) {
+        if let Some(arrow) = spot.arrow.filter(|_| self.system_frame.is_none()) {
             (self.arrow.down, self.arrow.look) = (spot.is_above, self.look);
             let foot = match spot.is_above {
                 true => placed.panel.bottom(),

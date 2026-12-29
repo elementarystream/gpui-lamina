@@ -1,6 +1,7 @@
 //! How what floats over a window comes and goes. The curves are those of macOS
 //! 26: each was taken from its own menus, popovers, alerts and toolbars frame
-//! by frame, and fitted.
+//! by frame, and fitted. Where the user or a test wants no motion
+//! ([`App::reduce_motion`]), everything is in its place at once.
 
 use gpui_kit::{App, Window};
 use std::cell::Cell;
@@ -61,6 +62,11 @@ fn part(since: Duration, millis: f32) -> f32 {
     (since.as_secs_f32() * 1000. / millis).min(1.)
 }
 
+/// A way that begins and ends gently, half of a swing.
+fn swing(part: f32) -> f32 {
+    (1. - (std::f32::consts::PI * part).cos()) / 2.
+}
+
 /// How something that floats looks on its way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Look {
@@ -68,6 +74,8 @@ pub(crate) struct Look {
     pub opacity: f32,
     /// How much of the veil is there.
     pub veil: f32,
+    /// How far above its place it is.
+    pub up: f32,
 }
 
 impl Look {
@@ -75,6 +83,7 @@ impl Look {
         scale: 1.,
         opacity: 1.,
         veil: 1.,
+        up: 0.,
     };
 
     pub fn is_still(&self) -> bool {
@@ -95,16 +104,23 @@ pub(crate) enum Kind {
     Popover,
     /// Grows round its middle.
     Alert,
+    /// Comes down to its place.
+    Sheet,
 }
 
 impl Kind {
     /// No scale on the way is above this one.
     pub const LARGEST: f32 = 1.03;
+    /// How long a sheet takes, either way, and how far it goes. It has no other
+    /// distance in a large window or for a high sheet.
+    const SHEET: f32 = 250.;
+    const DOWN: f32 = 32.;
 
     fn comes_for(self) -> Duration {
         seconds(match self {
             Self::Popover => 500.,
             Self::Alert => 240.,
+            Self::Sheet => Self::SHEET,
         })
     }
 
@@ -112,6 +128,7 @@ impl Kind {
         seconds(match self {
             Self::Popover => 270.,
             Self::Alert => 260.,
+            Self::Sheet => Self::SHEET,
         })
     }
 
@@ -129,7 +146,7 @@ impl Kind {
                 Look {
                     scale,
                     opacity: scale.min(1.),
-                    veil: 1.,
+                    ..Look::STILL
                 }
             }
             Self::Alert => {
@@ -145,6 +162,16 @@ impl Kind {
                     scale,
                     opacity: part(since, 130.),
                     veil: part(since, 240.),
+                    up: 0.,
+                }
+            }
+            Self::Sheet => {
+                let way = part(since, Self::SHEET);
+                Look {
+                    opacity: part(since, 130.),
+                    veil: way,
+                    up: Self::DOWN * (1. - swing(way)),
+                    ..Look::STILL
                 }
             }
         }
@@ -157,7 +184,7 @@ impl Kind {
                 Look {
                     scale: left.max(0.),
                     opacity: left.clamp(0., 1.),
-                    veil: 1.,
+                    ..Look::STILL
                 }
             }
             Self::Alert => {
@@ -166,6 +193,16 @@ impl Kind {
                     scale: 0.9 + 0.1 * left,
                     opacity: left,
                     veil: left,
+                    up: 0.,
+                }
+            }
+            Self::Sheet => {
+                let way = part(since, Self::SHEET);
+                Look {
+                    opacity: 1. - way,
+                    veil: 1. - way,
+                    up: Self::DOWN * swing(way),
+                    ..Look::STILL
                 }
             }
         }
@@ -181,21 +218,28 @@ pub(crate) struct Stage {
 
 impl Stage {
     /// How it looks in this frame. To be called in each one that shows it.
-    pub fn look(&self, kind: Kind, window: &Window) -> Look {
+    pub fn look(&self, kind: Kind, window: &Window, cx: &App) -> Look {
         // It may begin to go before it is all there.
-        let (comes, goes) = self.looks(Instant::now(), kind, window);
+        let (comes, goes) = self.looks(Instant::now(), kind, window, cx);
         Look {
             scale: comes.scale * goes.scale,
             opacity: comes.opacity * goes.opacity,
             veil: comes.veil * goes.veil,
+            up: comes.up.max(goes.up),
         }
     }
 
     /// As [`Self::look`] for what is in a frame of the system that came at
     /// that time. It goes in place: it only fades, also while it still grows.
     /// With it is how much of the frame is left.
-    pub fn look_in_place(&self, came: Instant, kind: Kind, window: &Window) -> (Look, f32) {
-        let (comes, goes) = self.looks(came, kind, window);
+    pub fn look_in_place(
+        &self,
+        came: Instant,
+        kind: Kind,
+        window: &Window,
+        cx: &App,
+    ) -> (Look, f32) {
+        let (comes, goes) = self.looks(came, kind, window, cx);
         let look = Look {
             opacity: comes.opacity * goes.opacity,
             ..comes
@@ -204,7 +248,10 @@ impl Stage {
     }
 
     /// On its way here, and on its way out. `came` counts in the first frame.
-    fn looks(&self, came: Instant, kind: Kind, window: &Window) -> (Look, Look) {
+    fn looks(&self, came: Instant, kind: Kind, window: &Window, cx: &App) -> (Look, Look) {
+        if cx.reduce_motion() {
+            return (Look::STILL, Look::STILL);
+        }
         let now = Instant::now();
         let came = self.came.get().unwrap_or(came);
         self.came.set(Some(came));
@@ -215,8 +262,24 @@ impl Stage {
         (kind.comes(now - came), goes.unwrap_or(Look::STILL))
     }
 
+    /// Begins anew, for what is still there after it went.
+    pub fn reset(&self) {
+        self.came.set(None);
+        self.goes.set(None);
+    }
+
     pub fn goes(&self) -> bool {
         self.goes.get().is_some()
+    }
+
+    /// Notes that it goes, which only the first call does.
+    pub fn go(&self, window: &mut Window) -> bool {
+        if self.goes() {
+            return false;
+        }
+        self.goes.set(Some(Instant::now()));
+        window.refresh();
+        true
     }
 
     /// Lets it go, and then does `then`. Only the first call does so.
@@ -227,11 +290,13 @@ impl Stage {
         cx: &mut App,
         then: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
-        if self.goes() {
+        if !self.go(window) {
             return;
         }
-        self.goes.set(Some(Instant::now()));
-        window.refresh();
+        if cx.reduce_motion() {
+            window.defer(cx, then);
+            return;
+        }
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor().timer(kind.goes_for()).await;
@@ -302,11 +367,68 @@ impl Fade {
     }
 }
 
+/// How much is left of a scroll bar that hides itself, since the last move.
+pub(crate) fn bar_left(since: Duration) -> f32 {
+    const STAYS: f32 = 525.;
+    const GOES: f32 = 220.;
+    1. - swing(part(since.saturating_sub(seconds(STAYS)), GOES))
+}
+
 /// How much is left of the room of a button that went out of a capsule.
 pub(crate) fn room_left(since: Duration) -> Option<f32> {
     const LENGTH: f32 = 250.;
     let left = 1. - Spring(34.3, 1.1).at(since.as_secs_f32());
     (since < seconds(LENGTH)).then_some(left)
+}
+
+/// How far a search field of a header has opened or closed.
+pub(crate) fn unfolded(since: Duration) -> f32 {
+    const LENGTH: f32 = 200.;
+    Bezier([0.3, 0.5, 0.3, 1.]).at(part(since, LENGTH))
+}
+
+/// What a press does to the knob of a switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Lens {
+    /// How far it has grown out of the switch.
+    pub grown: f32,
+    /// How much it lets through.
+    pub clear: f32,
+    /// How much of the ring of glass is there.
+    pub ring: f32,
+}
+
+impl Lens {
+    /// How long it goes on after the switch was let go.
+    pub const GOES: Duration = Duration::from_millis(300);
+    /// How long it takes to come.
+    pub const COMES: Duration = Duration::from_millis(240);
+
+    /// `held` is how long the switch was held down, if it was let go, and
+    /// `from` how the lens of the press before looked when this one came.
+    pub fn at(since: Duration, held: Option<Duration>, from: Self) -> Self {
+        let millis = |it: Duration| it.as_secs_f32() * 1000.;
+        let way = |at: f32, from: f32, length: f32| ((at - from) / length).clamp(0., 1.);
+        let on = |from: f32, part: f32| from + (1. - from) * part;
+        let comes = |at: f32| Self {
+            grown: on(from.grown, swing(way(at, 40., 200.))),
+            clear: on(from.clear, way(at, 40., 100.)),
+            ring: on(from.ring, way(at, 140., 90.)),
+        };
+        let now = millis(since);
+        let Some(held) = held.map(millis) else {
+            return comes(now);
+        };
+        let gone = now - held;
+        // After a short click it still grows for a moment, but not far.
+        let most = comes(now.min(held + 35.));
+        let part = on(from.clear, 0.4 + 0.6 * way(held, 60., 60.));
+        Self {
+            grown: most.grown * (1. - swing(way(gone, 65., 235.))),
+            clear: most.clear * part * (1. - way(gone, 100., 190.)),
+            ring: most.ring * (1. - way(gone, 80., 80.)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +488,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_comes_and_goes_as_that_of_the_system() {
+        // How far down it was, of its 32 points.
+        let system = [
+            0., 1., 3., 5., 7., 10., 13., 17., 20., 23., 25., 28., 30., 31.,
+        ];
+        follows(&system, 0.6, 1., |it| 32. - Kind::Sheet.comes(it).up);
+        let system = [31., 28., 25., 23., 19., 16., 13., 10., 7., 5., 2., 1., 0.];
+        follows(&system, 2.4, 1.2, |it| 32. - Kind::Sheet.goes(it).up);
+        assert!(Kind::Sheet.comes(frame(8.)).opacity == 1.);
+        assert!(Kind::Sheet.comes(frame(15.)).is_still());
+    }
+
+    #[test]
     fn a_menu_goes_as_that_of_the_system() {
         let system = [
             0.861, 0.712, 0.553, 0.416, 0.305, 0.219, 0.152, 0.101, 0.063, 0.036, 0.017, 0.005,
@@ -381,11 +516,59 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_bar_goes_as_that_of_the_system() {
+        // Of a knob that takes 116 from the white under it.
+        let left = |millis| bar_left(seconds(millis)) * 116.;
+        for (millis, system) in [(540.8, 113.), (557.4, 107.), (574.1, 99.), (640.8, 53.)] {
+            let own = left(millis);
+            assert!((own - system).abs() < 4., "{millis}: {own}, not {system}");
+        }
+        assert_eq!([left(500.), left(746.)], [116., 0.]);
+    }
+
+    #[test]
+    fn the_knob_of_a_switch_grows_as_that_of_the_system() {
+        // Its width, of 32 points at rest and 50 when it is a lens.
+        let width = |at, held: Option<f32>| {
+            32. + 18. * Lens::at(seconds(at), held.map(seconds), Lens::default()).grown
+        };
+        let system = [
+            (100., None, 36.),
+            (160., None, 43.),
+            (220., None, 49.),
+            (300., None, 50.),
+            (120., Some(60.), 36.),
+            (260., Some(60.), 33.),
+            (1020., Some(900.), 47.),
+            (1080., Some(900.), 42.),
+            (1160., Some(900.), 34.5),
+        ];
+        for (at, held, system) in system {
+            let own = width(at, held);
+            assert!((own - system).abs() < 1.5, "{at}: {own}, not {system}");
+        }
+        let held = seconds(900.);
+        assert_eq!(
+            Lens::at(held + Lens::GOES, Some(held), Lens::default()),
+            Lens::default()
+        );
+    }
+
+    #[test]
     fn a_spring_ends_where_it_rests() {
         for held in [0.79, 1., 1.1] {
             let spring = Spring(20., held);
             assert_eq!(spring.at(0.), 0.);
             assert!((spring.at(1.) - 1.).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn a_search_field_opens_as_that_of_the_system() {
+        let system = [
+            38., 76., 111., 139., 160., 175., 186., 194., 199., 202., 203.,
+        ];
+        let system = system.map(|it: f32| it / 203.);
+        follows(&system, 1.25, 0.02, unfolded);
     }
 }

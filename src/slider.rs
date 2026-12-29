@@ -1,7 +1,9 @@
 //! A horizontal slider.
 
+use crate::around;
 use crate::control::{self, Part, focus_ring, knob_shadow};
 use crate::theme::palette;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, DragMoveEvent, ElementId, InteractiveElement as _,
@@ -109,7 +111,7 @@ impl RenderOnce for Slider {
         // It ends under the knob.
         let fill = line()
             .w(px(filled + KNOB / 2.))
-            .bg(match window.is_window_active() {
+            .bg(match around::is_active(window) {
                 true if self.disabled => p.overlay(0.02, 0.022),
                 _ => control::chosen(Part::Slider, self.disabled, &p, window).fill,
             });
@@ -130,6 +132,7 @@ impl RenderOnce for Slider {
                 measured.set(children.first().copied().unwrap_or_default());
             })
             .id(self.id.clone())
+            .test_support()
             .role(Role::Slider)
             .aria_label(self.label)
             .track_focus(&focus)

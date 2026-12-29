@@ -2,17 +2,20 @@
 //!
 //! An app describes the header once. From macOS 26 on the system draws it as
 //! a toolbar of Liquid Glass; elsewhere GPUI draws one with the same measures.
-//! `LAMINA_HEADER=drawn` chooses the second one on every system.
+//! `LAMINA_HEADER=drawn` or [`crate::draw_all`] chooses the second one on every
+//! system.
 //!
 //! The window needs the title bar of [`Header::title_bar`], and the header
 //! goes to the top of its contents.
 
 mod drawn;
 mod panel;
+mod parts;
 #[cfg(any(target_os = "macos", test))]
 mod same;
 
 use crate::Glyph;
+use crate::drawn::is_drawn;
 use crate::menu::Entry;
 use crate::platform;
 use crate::progress::Ring;
@@ -23,16 +26,22 @@ use gpui_kit::{
 };
 use panel::Open;
 pub(crate) use panel::PanelSpot;
+#[cfg(target_os = "macos")]
+pub(crate) use parts::Active;
+pub(crate) use parts::Tabs;
+pub use parts::{HeaderSearch, HeaderTab};
 use std::rc::Rc;
 
 /// The height of the drawn header, which is that of the system's.
 pub const HEIGHT: f32 = 52.;
+/// That of one with tabs.
+pub const TABS_HEIGHT: f32 = 88.;
 
 pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Whether the system draws the header.
 pub fn is_native() -> bool {
-    platform::header::available() && std::env::var("LAMINA_HEADER").map_or(true, |it| it != "drawn")
+    platform::header::available() && !is_drawn("LAMINA_HEADER")
 }
 
 /// What a press opens or does. A menu goes before an action.
@@ -91,7 +100,7 @@ impl HeaderPanel {
 
 pub struct HeaderButton {
     pub(crate) id: SharedString,
-    pub(crate) icon: Glyph,
+    pub(crate) icon: Option<Glyph>,
     pub(crate) label: SharedString,
     pub(crate) tip: Option<SharedString>,
     /// Whether the label is beside the icon.
@@ -99,6 +108,8 @@ pub struct HeaderButton {
     /// The label whose room it keeps.
     pub(crate) room: Option<SharedString>,
     pub(crate) disabled: bool,
+    /// Whether it is on, for one that turns something on and off.
+    pub(crate) pressed: Option<bool>,
     pub(crate) badge: usize,
     pub(crate) marked: bool,
     progress: Option<f32>,
@@ -116,14 +127,24 @@ impl HeaderButton {
         icon: impl Into<Glyph>,
         label: impl Into<SharedString>,
     ) -> Self {
+        Self::of(id.into(), Some(icon.into()), label.into())
+    }
+
+    /// A button that shows its label and has no icon.
+    pub fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self::of(id.into(), None, label.into()).worded()
+    }
+
+    fn of(id: SharedString, icon: Option<Glyph>, label: SharedString) -> Self {
         Self {
-            id: id.into(),
-            icon: icon.into(),
-            label: label.into(),
+            id,
+            icon,
+            label,
             tip: None,
             worded: false,
             room: None,
             disabled: false,
+            pressed: None,
             badge: 0,
             marked: false,
             progress: None,
@@ -161,6 +182,19 @@ impl HeaderButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Whether it is off in a header that is `disabled` or not.
+    pub(crate) fn is_off(&self, disabled: bool) -> bool {
+        self.disabled || disabled
+    }
+
+    /// For a button that turns something on and off, as an inspector: whether
+    /// it is on. A click does not change that by itself. One with a menu does
+    /// not show it.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
         self
     }
 
@@ -208,6 +242,7 @@ pub struct HeaderTitle {
     pub(crate) status: SharedString,
     pub(crate) dot: Option<Hsla>,
     pub(crate) hollow: bool,
+    pub(crate) centered: bool,
     pub(crate) opens: Opens,
     panel: Option<HeaderPanel>,
 }
@@ -219,6 +254,7 @@ impl HeaderTitle {
             status: status.into(),
             dot: None,
             hollow: false,
+            centered: false,
             opens: Opens::default(),
             panel: None,
         }
@@ -233,6 +269,13 @@ impl HeaderTitle {
     /// Whether the dot is a ring, as for something that is not there yet.
     pub fn hollow(mut self, hollow: bool) -> Self {
         self.hollow = hollow;
+        self
+    }
+
+    /// Puts the title in the middle of the window, as far as the buttons leave
+    /// room there.
+    pub fn centered(mut self) -> Self {
+        self.centered = true;
         self
     }
 
@@ -253,6 +296,10 @@ impl HeaderTitle {
     }
 }
 
+/// Where the traffic lights of a window with tabs are, from the left and from
+/// the top.
+const LIGHTS_WITH_TABS: f32 = 9.;
+
 /// The name of the title among the buttons.
 pub(crate) const TITLE: &str = "header-title";
 
@@ -262,6 +309,9 @@ pub struct Header {
     pub(crate) title: Option<HeaderTitle>,
     pub(crate) leading: Vec<Vec<HeaderButton>>,
     pub(crate) groups: Vec<Vec<HeaderButton>>,
+    pub(crate) search: Option<HeaderSearch>,
+    pub(crate) tabs: Option<Tabs>,
+    pub(crate) tabs_label: Option<SharedString>,
     pub(crate) disabled: bool,
 }
 
@@ -272,6 +322,9 @@ impl Header {
             title: None,
             leading: Vec::new(),
             groups: Vec::new(),
+            search: None,
+            tabs: None,
+            tabs_label: None,
             disabled: false,
         }
     }
@@ -285,6 +338,15 @@ impl Header {
             // The system places them by its own header.
             traffic_light_position: (mac && !is_native()).then(|| point(px(19.), px(19.))),
         }
+    }
+
+    /// The title bar of a window whose header has [`Self::tabs`].
+    pub fn title_bar_with_tabs(title: impl Into<SharedString>) -> TitlebarOptions {
+        let mut bar = Self::title_bar(title);
+        bar.traffic_light_position = bar
+            .traffic_light_position
+            .map(|_| point(px(LIGHTS_WITH_TABS), px(LIGHTS_WITH_TABS)));
+        bar
     }
 
     pub fn title(mut self, title: HeaderTitle) -> Self {
@@ -301,6 +363,37 @@ impl Header {
     /// Buttons in one capsule. The groups are at the end of the header.
     pub fn group(mut self, buttons: impl IntoIterator<Item = HeaderButton>) -> Self {
         self.groups.push(buttons.into_iter().collect());
+        self
+    }
+
+    /// A field for what to look for, at the end of the header.
+    pub fn search(mut self, search: HeaderSearch) -> Self {
+        self.search = Some(search);
+        self
+    }
+
+    /// The pages of a preferences window, each with an icon over its name. Such
+    /// a header has no buttons and no search field, and its title is a name
+    /// above the tabs: that of [`Self::title`], or else that of the chosen tab.
+    /// The window needs the title bar of [`Self::title_bar_with_tabs`].
+    pub fn tabs(
+        mut self,
+        chosen: impl Into<SharedString>,
+        tabs: impl IntoIterator<Item = HeaderTab>,
+        choose: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.tabs = Some(Tabs {
+            chosen: chosen.into(),
+            all: tabs.into_iter().collect(),
+            choose: Rc::new(choose),
+        });
+        self
+    }
+
+    /// What a screen reader says for the tabs as a group. The system has words
+    /// of its own for its header.
+    pub fn tabs_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.tabs_label = Some(label.into());
         self
     }
 
@@ -347,6 +440,14 @@ impl RenderOnce for Header {
         }
         let (bar, spots) = state.update(cx, |state, _| (state.bar.clone(), state.spots.clone()));
         panel::follow(&state, panel.as_ref(), window, cx);
+        if self.tabs.is_some() {
+            self.leading.clear();
+            self.groups.clear();
+            self.search = None;
+        }
+        if let Some(search) = &mut self.search {
+            search.placeholder = search.input.read(cx).presentation().placeholder().clone();
+        }
         if let Some((_, panel)) = &mut panel {
             panel::go_gently(panel, &state, cx);
         }
@@ -356,15 +457,27 @@ impl RenderOnce for Header {
         let frame = div().id(id).relative().flex_none().w_full().child(line);
         let (frame, layer) = match bar {
             Some(bar) => {
+                let search = bar.search(self.search.as_ref(), window, cx);
                 let height = bar.show(self);
-                bar.point_at(panel.as_ref().map(|it| (it.0.clone(), it.1.close.clone())));
+                let target = |it: &(SharedString, HeaderPanel)| {
+                    (it.0.clone(), it.1.close.clone(), it.1.stays)
+                };
+                bar.point_at(panel.as_ref().map(target));
                 let layer = panel.map(|it| panel::native(it, bar, &state, window, cx));
-                (frame.h(height), layer)
+                (frame.h(height).children(search), layer)
             }
             None => {
                 let layer = panel.map(|it| panel::drawn(it, spots.clone(), &state, window, cx));
-                let bar = drawn::bar(self, &spots, window, cx);
-                (frame.h(px(HEIGHT)).child(bar), layer)
+                match self.tabs.take() {
+                    Some(tabs) => {
+                        let bar = drawn::tabs(&self, tabs, window, cx);
+                        (frame.h(px(TABS_HEIGHT)).child(bar), layer)
+                    }
+                    None => {
+                        let bar = drawn::bar(self, &spots, window, cx);
+                        (frame.h(px(HEIGHT)).child(bar), layer)
+                    }
+                }
             }
         };
         frame.when_some(layer, |it, layer| it.child(layer))
@@ -408,6 +521,37 @@ mod tests {
         // One that keeps its width is of another kind.
         let kept = Header::new("h").group([button("a").worded_as("wide"), button("b")]);
         assert!(!one.is_built_like(&kept));
+    }
+
+    #[test]
+    fn a_button_that_turns_on_looks_different_and_is_built_the_same() {
+        let header = |on: bool| Header::new("h").group([button("a").pressed(on)]);
+        assert!(!header(true).looks_like(&header(false)));
+        assert!(header(true).is_built_like(&header(false)));
+        // One that cannot be on is of another kind.
+        assert!(!header(false).is_built_like(&Header::new("h").group([button("a")])));
+    }
+
+    #[test]
+    fn a_title_that_goes_to_the_middle_changes_the_build() {
+        let title = || HeaderTitle::new("name", "state");
+        let header = |title| Header::new("h").title(title);
+        assert!(header(title()).is_built_like(&header(title())));
+        assert!(!header(title()).is_built_like(&header(title().centered())));
+    }
+
+    #[test]
+    fn another_tab_changes_the_look_and_the_name() {
+        let header = |chosen: &'static str, last: &'static str| {
+            let tab = |id| HeaderTab::new(id, crate::Icon::Plus, format!("the {id}"));
+            Header::new("h").tabs(chosen, [tab("a"), tab(last)], |_, _, _| {})
+        };
+        let name = |it: &Header| it.name_over(it.tabs.as_ref().unwrap());
+        let (one, two) = (header("a", "b"), header("b", "b"));
+        assert!(one.is_built_like(&two) && !one.looks_like(&two));
+        assert!(!one.is_built_like(&header("a", "c")));
+        assert_eq!((name(&one), name(&two)), ("the a".into(), "the b".into()));
+        assert_eq!(name(&two.title(HeaderTitle::new("own", ""))), "own");
     }
 
     #[test]
