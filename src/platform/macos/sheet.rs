@@ -4,7 +4,9 @@
 //! lies over the sheet, not to be seen, and hands the pointer to the toolkit.
 //! The window under the sheet keeps the keyboard, whose editor the fields in
 //! the sheet are part of. To the system the sheet is no active window for that,
-//! and it has the smaller shadow of the others; no public API changes that.
+//! and it has the smaller shadow of the others. As the main window it would have
+//! the larger one, but the toolkit finds its active window by that, and the
+//! items of the menu bar would do nothing while a sheet is open.
 
 use super::alert::later;
 use super::header::on_screen;
