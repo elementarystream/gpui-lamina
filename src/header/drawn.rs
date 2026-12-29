@@ -600,8 +600,15 @@ fn more(
 }
 
 /// How wide the title is with its whole text.
+fn weight(title: &HeaderTitle) -> FontWeight {
+    match title.bold {
+        true => FontWeight::BOLD,
+        false => FontWeight::SEMIBOLD,
+    }
+}
+
 fn title_width(title: &HeaderTitle, window: &Window, cx: &App) -> f32 {
-    let name = control::text_width(&title.name, size::BASE, FontWeight::SEMIBOLD, window, cx);
+    let name = control::text_width(&title.name, size::BASE, weight(title), window, cx);
     let normal = FontWeight::NORMAL;
     let status = control::text_width(&title.status, size::CAPTION, normal, window, cx);
     // The dot and the arrow with the room beside them.
@@ -893,7 +900,7 @@ fn title(
         .my(px(-ROOM))
         .text_size(px(size::BASE))
         .line_height(px(16.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(weight(&title))
         .text_color(ink)
         .child(title.name.clone());
     let status = div()

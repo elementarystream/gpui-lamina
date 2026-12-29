@@ -6,7 +6,7 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ### Added
 
-- `Split`: a window with a sidebar that the user can make wider, and hide.
+- `Split`: a window with a sidebar that the user can make wider, and hide. On macOS 26 it is the glass panel of the system.
 
 ## [0.2.0] - 2026-12-29
 

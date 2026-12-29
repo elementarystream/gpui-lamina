@@ -33,6 +33,7 @@ impl Header {
         };
         same(&self.leading, &other.leading)
             && same(&self.groups, &other.groups)
+            && self.start.kind() == other.start.kind()
             && title(self) == title(other)
             && self.search.is_some() == other.search.is_some()
             && tabs(self) == tabs(other)

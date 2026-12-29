@@ -511,11 +511,39 @@ pub fn blur_behind(window: &mut Window, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+    let clear = gpui_kit::transparent_black();
+    set_ground(WindowBackgroundAppearance::Blurred, Some(clear), window, cx);
+}
+
+/// Lets what the system draws under the view of the toolkit be seen.
+#[cfg(target_os = "macos")]
+pub(crate) fn see_through(window: &mut Window, cx: &mut App) {
+    let clear = gpui_kit::transparent_black();
+    set_ground(
+        WindowBackgroundAppearance::Transparent,
+        Some(clear),
+        window,
+        cx,
+    );
+}
+
+/// Undoes [`see_through`].
+#[cfg(target_os = "macos")]
+pub(crate) fn see_nothing(window: &mut Window, cx: &mut App) {
+    set_ground(WindowBackgroundAppearance::Opaque, None, window, cx);
+}
+
+fn set_ground(
+    behind: WindowBackgroundAppearance,
+    ground: Option<Hsla>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.set_background_appearance(behind);
     // The toolkit paints the ground of its theme under the view.
     if let Some(Some(root)) = window.root::<Root>() {
         root.update(cx, |root, cx| {
-            root.style().background = Some(gpui_kit::transparent_black().into());
+            root.style().background = ground.map(Into::into);
             cx.notify();
         });
     }

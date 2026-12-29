@@ -6,10 +6,10 @@
 //! and [`Inner::sync`] gives it to AppKit on a later turn of the main loop.
 
 use super::veil::Veil;
-use super::{menu, symbol};
+use super::{color, menu, symbol};
 use crate::header::{
     Act, Active, HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTab, HeaderTitle, Opens,
-    PanelSpot, TABS_HEIGHT, TITLE,
+    PanelSpot, Start, TABS_HEIGHT, TITLE,
 };
 use crate::icons::Icons;
 use crate::menu::{Entry, nth};
@@ -52,6 +52,10 @@ const TOGGLE: &str = "toggle:";
 const TAB: &str = "tab:";
 /// The search field.
 const SEARCH: &str = "header-search";
+/// The button that hides the sidebar, which is one of the system.
+const SIDEBAR: &str = "NSToolbarToggleSidebarItem";
+/// Keeps what comes after it beside the sidebar.
+const TRACK: &str = "header-track";
 const SPACE: &str = "NSToolbarSpaceItem";
 const STRETCH: &str = "NSToolbarFlexibleSpaceItem";
 
@@ -60,6 +64,10 @@ const ROOM_OF_ARROW: f64 = 13.;
 
 /// After this a popover is there for sure. The system needs 0.55 seconds.
 const COMES: Duration = Duration::from_millis(600);
+
+/// How far from the front of its item the title beside a sidebar is, as that of
+/// the system.
+const TITLE_INDENT: f64 = 11.5;
 
 /// The widest title. A longer one ends in dots.
 const TITLE_WIDTH: f64 = 320.;
@@ -85,6 +93,12 @@ fn identifiers(header: &Header) -> Vec<String> {
         buttons.iter().map(name).collect()
     };
     let mut names = Vec::new();
+    if let Start::Beside(_, toggle) = &header.start {
+        if toggle.is_some() {
+            names.extend([STRETCH.into(), SIDEBAR.into()]);
+        }
+        names.push(TRACK.into());
+    }
     for buttons in &header.leading {
         names.extend(group(buttons));
         names.push(SPACE.into());
@@ -128,21 +142,10 @@ fn name_of(identifier: &NSString) -> SharedString {
     name.unwrap_or(&identifier).to_string().into()
 }
 
-fn color(color: Hsla) -> Retained<NSColor> {
-    let color = color.to_rgb();
-    let part = |it: f32| f64::from(it);
-    NSColor::colorWithSRGBRed_green_blue_alpha(
-        part(color.r),
-        part(color.g),
-        part(color.b),
-        part(color.a),
-    )
-}
-
 /// The name over the state, with the dot of the state. The system fades a label
-/// in a window that is not active, but not the text of a button; `faded` is for
-/// that one.
-fn title_text(title: &HeaderTitle, faded: bool) -> Retained<NSAttributedString> {
+/// in a window that is not active, but not the text of a button, and not a label
+/// beside a sidebar; `faded` is for those.
+fn title_text(title: &HeaderTitle, faded: bool, indent: f64) -> Retained<NSAttributedString> {
     let (ink, quiet) = match faded {
         true => (NSColor::tertiaryLabelColor(), NSColor::tertiaryLabelColor()),
         false => (NSColor::labelColor(), NSColor::secondaryLabelColor()),
@@ -154,6 +157,8 @@ fn title_text(title: &HeaderTitle, faded: bool) -> Retained<NSAttributedString> 
         if title.centered {
             style.setAlignment(NSTextAlignment::Center);
         }
+        style.setFirstLineHeadIndent(indent);
+        style.setHeadIndent(indent);
         let values: [&AnyObject; 3] = [font, color, &style];
         // SAFETY: the keys are constants of AppKit, each with a value of its
         // class.
@@ -172,9 +177,11 @@ fn title_text(title: &HeaderTitle, faded: bool) -> Retained<NSAttributedString> 
         };
         text.appendAttributedString(&part);
     };
-    // SAFETY: a constant of AppKit.
-    let semibold = unsafe { NSFontWeightSemibold };
-    let name = NSFont::systemFontOfSize_weight(13., semibold);
+    let name = match title.bold {
+        true => NSFont::boldSystemFontOfSize(13.),
+        // SAFETY: a constant of AppKit.
+        false => NSFont::systemFontOfSize_weight(13., unsafe { NSFontWeightSemibold }),
+    };
     let small = NSFont::systemFontOfSize(11.);
     add(&title.name, &name, &ink);
     if !title.status.is_empty() {
@@ -209,6 +216,16 @@ fn arrow_color(faded: bool) -> Retained<NSColor> {
     match faded {
         true => NSColor::tertiaryLabelColor(),
         false => NSColor::secondaryLabelColor(),
+    }
+}
+
+impl Header {
+    fn title_indent(&self) -> f64 {
+        let is_centered = self.title.as_ref().is_some_and(|it| it.centered);
+        match self.start {
+            Start::Beside(..) if !is_centered && self.leading.is_empty() => TITLE_INDENT,
+            _ => 0.,
+        }
     }
 }
 
@@ -354,6 +371,15 @@ define_class!(
             self.make(identifier)
         }
 
+        /// The system makes its own button for the sidebar, and only once the
+        /// toolbar comes on screen.
+        #[unsafe(method(toolbarWillAddItem:))]
+        fn adds(&self, _: &NSNotification) {
+            if let Some(inner) = self.inner() {
+                inner.sync_later();
+            }
+        }
+
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
         fn defaults(&self, _: &NSToolbar) -> Retained<NSArray<NSString>> {
             self.identifiers()
@@ -445,6 +471,19 @@ impl Delegate {
         self.ivars().inner.borrow().upgrade()
     }
 
+    /// What the button does is up to the pane: the system lets nobody change it.
+    fn dress_sidebar(item: &NSToolbarItem, header: &Header) {
+        let Start::Beside(_, Some(tip)) = &header.start else {
+            return;
+        };
+        item.setAutovalidates(false);
+        item.setEnabled(!header.disabled);
+        let tip = NSString::from_str(tip);
+        if item.toolTip().as_ref() != Some(&tip) {
+            item.setToolTip(Some(&tip));
+        }
+    }
+
     fn identifiers(&self) -> Retained<NSArray<NSString>> {
         let names = self.inner().map(|it| identifiers(&it.wanted()));
         let names: Vec<_> = names
@@ -459,6 +498,14 @@ impl Delegate {
         let mtm = self.mtm();
         let header = self.inner()?.wanted();
         let name = name_of(identifier);
+        if name == TRACK {
+            let Start::Beside(pane, _) = &header.start else {
+                return None;
+            };
+            let split = pane.split_view()?;
+            let item = NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(identifier, &split, 0);
+            return Some(item.into_super());
+        }
         if name == TITLE {
             let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
             item.setBordered(false);
@@ -728,8 +775,11 @@ impl Delegate {
 
     fn dress_title(&self, item: &NSToolbarItem, title: &HeaderTitle, disabled: bool) {
         let mtm = self.mtm();
-        let is_away = self.inner().is_some_and(|it| !it.window.isMainWindow());
-        let text = title_text(title, is_away && !title.opens.is_none());
+        let inner = self.inner();
+        let is_away = inner.as_ref().is_some_and(|it| !it.window.isMainWindow());
+        let indent = inner.map_or(0., |it| it.wanted().title_indent());
+        let fades = !title.opens.is_none() || indent > 0.;
+        let text = title_text(title, is_away && fades, indent);
         let label = NSString::from_str(&title.name);
         item.setLabel(&label);
         let view: Retained<NSView> = if title.opens.is_none() {
@@ -775,6 +825,14 @@ impl Delegate {
         view.widthAnchor()
             .constraintLessThanOrEqualToConstant(TITLE_WIDTH)
             .setActive(true);
+        if indent > 0. {
+            // The view does not count it as a part of its width. In a narrow
+            // window it gives way.
+            let width = view.intrinsicContentSize().width + indent;
+            let width = view.widthAnchor().constraintEqualToConstant(width);
+            width.setPriority(NSLayoutPriorityDragThatCannotResizeWindow);
+            width.setActive(true);
+        }
         item.setView(Some(&view));
     }
 
@@ -1284,14 +1342,24 @@ impl Inner {
                 self.window.setTitle(&name);
             }
         }
+        let is_beside = matches!(wanted.start, Start::Beside(..));
+        // The system draws what is on a bar that is clear in other colours. The
+        // toolkit makes it clear again after full screen.
+        if is_beside && self.window.titlebarAppearsTransparent() {
+            self.window.setTitlebarAppearsTransparent(false);
+        }
         let is_active = self.window.isMainWindow();
         if self.was_active.replace(is_active) != is_active
-            && let Some(title) = wanted.title.as_ref().filter(|it| !it.opens.is_none())
+            && let Some(title) = &wanted.title
+            && (is_beside || !title.opens.is_none())
         {
-            self.fade_title(title, !is_active);
+            self.fade_title(title, !is_active, wanted.title_indent());
         }
         for item in self.toolbar.items() {
             let identifier = item.itemIdentifier().to_string();
+            if identifier == SIDEBAR {
+                Delegate::dress_sidebar(&item, wanted);
+            }
             let Some(name) = identifier.strip_prefix(TOGGLE) else {
                 continue;
             };
@@ -1309,15 +1377,20 @@ impl Inner {
         }
     }
 
-    fn fade_title(&self, title: &HeaderTitle, faded: bool) {
+    fn fade_title(&self, title: &HeaderTitle, faded: bool, indent: f64) {
         let items = self.toolbar.items();
         let item = items
             .iter()
             .find(|it| name_of(&it.itemIdentifier()) == TITLE);
-        let view = item.and_then(|it| it.view()?.downcast::<NSButton>().ok());
-        if let Some(view) = view {
-            view.setAttributedTitle(&title_text(title, faded));
+        let Some(view) = item.and_then(|it| it.view()) else {
+            return;
+        };
+        let text = title_text(title, faded, indent);
+        if let Some(view) = view.downcast_ref::<NSButton>() {
+            view.setAttributedTitle(&text);
             view.setContentTintColor(Some(&arrow_color(faded)));
+        } else if let Some(view) = view.downcast_ref::<NSTextField>() {
+            view.setAttributedStringValue(&text);
         }
     }
 
@@ -2095,6 +2168,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         let (window, toolbar) = (self.window.clone(), self.toolbar.clone());
+        let is_beside = matches!(self.wanted().start, Start::Beside(..));
         let veil = self.veil.take();
         let monitor = self.monitor.take();
         let shown = self.shown.take();
@@ -2114,6 +2188,9 @@ impl Drop for Inner {
                     // Its contents are gone, and it would go empty.
                     shown.popover.setAnimates(false);
                     shown.popover.close();
+                }
+                if is_beside {
+                    window.setTitlebarAppearsTransparent(true);
                 }
                 if window.isVisible() && window.toolbar().as_ref() == Some(&toolbar) {
                     window.setToolbar(None);

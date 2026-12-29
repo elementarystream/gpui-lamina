@@ -3,11 +3,12 @@ pub(crate) mod header;
 pub(crate) mod menu;
 mod pointer;
 pub(crate) mod sheet;
+pub(crate) mod split;
 pub(crate) mod symbol;
 mod veil;
 
 use crate::words::MenuBarWords;
-use gpui_kit::Rgba;
+use gpui_kit::{Hsla, Rgba};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -34,6 +35,17 @@ pub fn accent_color() -> Option<Rgba> {
         b: color.blueComponent() as f32,
         a: 1.,
     })
+}
+
+fn color(color: Hsla) -> Retained<NSColor> {
+    let color = color.to_rgb();
+    let part = |it: f32| f64::from(it);
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        part(color.r),
+        part(color.g),
+        part(color.b),
+        part(color.a),
+    )
 }
 
 pub fn reduce_transparency() -> bool {

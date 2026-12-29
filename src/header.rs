@@ -38,13 +38,27 @@ pub const HEIGHT: f32 = 52.;
 pub const TABS_HEIGHT: f32 = 88.;
 
 /// Where a header begins.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) enum Start {
     /// At the edge of the window.
     #[default]
     Window,
     /// Beside a drawn sidebar, that far from its own edge.
     Drawn(f32),
+    /// Beside a sidebar of the system, with what its button says.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    Beside(platform::split::Pane, Option<SharedString>),
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Start {
+    /// What items the start of the header needs.
+    fn kind(&self) -> (bool, bool) {
+        match self {
+            Self::Beside(_, toggle) => (true, toggle.is_some()),
+            _ => (false, false),
+        }
+    }
 }
 
 pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -255,6 +269,8 @@ pub struct HeaderTitle {
     pub(crate) centered: bool,
     pub(crate) opens: Opens,
     panel: Option<HeaderPanel>,
+    /// Beside a sidebar, as the title of a window there.
+    pub(crate) bold: bool,
 }
 
 impl HeaderTitle {
@@ -265,6 +281,7 @@ impl HeaderTitle {
             dot: None,
             hollow: false,
             centered: false,
+            bold: false,
             opens: Opens::default(),
             panel: None,
         }
@@ -417,6 +434,9 @@ impl Header {
     }
 
     pub(crate) fn starting(mut self, start: Start) -> Self {
+        if let Some(title) = &mut self.title {
+            title.bold = true;
+        }
         self.start = start;
         self
     }
@@ -470,8 +490,11 @@ impl RenderOnce for Header {
         }
         // As under a toolbar of the system whose content begins below it.
         let line = div().absolute().bottom_0().left_0().w_full().h(px(1.));
-        let line = line.bg(p.separator);
-        let frame = div().id(id).relative().flex_none().w_full().child(line);
+        // Over a split view the system draws it.
+        let has_line = matches!(&self.start, Start::Beside(pane, _) if pane.is_ready());
+        let line = (!has_line).then(|| line.bg(p.separator));
+        let frame = div().id(id).relative().flex_none().w_full();
+        let frame = frame.children(line);
         let (frame, layer) = match bar {
             Some(bar) => {
                 let search = bar.search(self.search.as_ref(), window, cx);
