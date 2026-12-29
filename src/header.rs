@@ -37,6 +37,16 @@ pub const HEIGHT: f32 = 52.;
 /// That of one with tabs.
 pub const TABS_HEIGHT: f32 = 88.;
 
+/// Where a header begins.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Start {
+    /// At the edge of the window.
+    #[default]
+    Window,
+    /// Beside a drawn sidebar, that far from its own edge.
+    Drawn(f32),
+}
+
 pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Whether the system draws the header.
@@ -313,6 +323,7 @@ pub struct Header {
     pub(crate) tabs: Option<Tabs>,
     pub(crate) tabs_label: Option<SharedString>,
     pub(crate) disabled: bool,
+    pub(crate) start: Start,
 }
 
 impl Header {
@@ -326,6 +337,7 @@ impl Header {
             tabs: None,
             tabs_label: None,
             disabled: false,
+            start: Start::default(),
         }
     }
 
@@ -401,6 +413,11 @@ impl Header {
     /// sheet cannot cover the header of the system.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub(crate) fn starting(mut self, start: Start) -> Self {
+        self.start = start;
         self
     }
 

@@ -27,7 +27,9 @@
 //!   where the first is 0, the one that cancels 1, and the others follow;
 //! - in a [`Header`]: a button by its own id, `"header-title"`,
 //!   `"header-tab-<id>"`, the panel `"panel"`, and where it is drawn also
-//!   `"header-more"` for what has no room and `"header-search"`.
+//!   `"header-more"` for what has no room and `"header-search"`;
+//! - in a [`Split`] with that id: `"<id>-edge"` between the two parts, and
+//!   `"sidebar-toggle"` where it is drawn.
 
 pub mod alert;
 mod around;
@@ -55,6 +57,7 @@ pub mod sheet;
 pub mod sign;
 pub mod slider;
 pub mod spinner;
+pub mod split;
 mod stay;
 pub mod switch;
 pub mod text;
@@ -89,6 +92,7 @@ pub use sheet::Sheet;
 pub use sign::{Badge, StatusDot, Tone};
 pub use slider::Slider;
 pub use spinner::{Spinner, spinner};
+pub use split::Split;
 pub use switch::{PathField, Switch};
 pub use text::{Tooltip, section_label};
 pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};

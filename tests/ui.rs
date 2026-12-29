@@ -17,7 +17,7 @@ use gpui_lamina::form::Choice;
 use gpui_lamina::{
     Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab,
     HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented,
-    Sheet, Slider, Spinner, Stepper, Switch, TabStops, TextField, set_tab_stops, sheet,
+    Sheet, Slider, Spinner, Split, Stepper, Switch, TabStops, TextField, set_tab_stops, sheet,
     tabs_to_all,
 };
 use std::rc::Rc;
@@ -784,4 +784,106 @@ fn a_sheet_goes_and_leaves_the_one_below(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     page.read_with(cx, |it, _| assert_eq!(it.open, 0));
+}
+
+/// A window with a sidebar.
+struct Divided {
+    width: f32,
+    is_shut: bool,
+}
+
+impl Render for Divided {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = Header::new("header").title(HeaderTitle::new("A name", ""));
+        let part = |id: &'static str| Button::new(id, id);
+        let split = Split::new("split", header, part("in-sidebar"), part("in-content"));
+        div().size_full().child(
+            split
+                .width(self.width)
+                .limits(150., 300.)
+                .shut(self.is_shut)
+                .on_resize(cx.processor(|this: &mut Self, width, _, cx| {
+                    this.width = width;
+                    cx.notify();
+                }))
+                .on_toggle(cx.processor(|this: &mut Self, shut, _, cx| {
+                    this.is_shut = shut;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// Drags from one place to others, and lets go there.
+fn drag(from: f32, to: &[f32], window: &mut Window, cx: &mut App) {
+    let at = |x: f32| point(px(x), px(200.));
+    let press = MouseDownEvent {
+        button: MouseButton::Left,
+        position: at(from),
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    for x in to {
+        let go = MouseMoveEvent {
+            position: at(*x),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(go), cx);
+        window.render_frame(cx);
+    }
+    let end = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at(to.last().copied().unwrap_or(from)),
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseUp(end), cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+        let view = cx.new(|_| Divided {
+            width: 200.,
+            is_shut: false,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let page = page.unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let left = |window: &Window| window.find("in-content").bounds().left();
+        assert_eq!(left(window), px(200.));
+        assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
+        // It is held beside its middle, and follows the pointer all the same.
+        drag(202., &[230., 262.], window, cx);
+        assert_eq!((page.read(cx).width, left(window)), (260., px(260.)));
+        drag(260., &[400., 600.], window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        // One drag can shut it and open it again.
+        drag(300., &[200., 60.], window, cx);
+        assert!(page.read(cx).is_shut);
+        assert!(window.try_find("in-sidebar").is_none());
+        assert_eq!(left(window), px(0.));
+        let toggle = window.find("sidebar-toggle");
+        assert_eq!(toggle.label(), Some("Show Sidebar"));
+        assert!(toggle.bounds().right() < window.find("header-title").bounds().left());
+        window.click("sidebar-toggle", cx);
+        settle(window, cx);
+        assert_eq!(left(window), px(300.));
+        drag(300., &[200., 60., 170.], window, cx);
+        assert!(!page.read(cx).is_shut);
+        assert_eq!(page.read(cx).width, 170.);
+    })
+    .unwrap();
 }

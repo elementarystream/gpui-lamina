@@ -1,0 +1,379 @@
+//! A window with a sidebar beside its contents.
+//!
+//! From macOS 26 on the sidebar is a panel of glass of the system, and the
+//! button that hides it is in the toolbar; elsewhere GPUI draws both. It goes
+//! with the header: where [`crate::header::is_native`] says that the system
+//! draws that one, it draws the sidebar, too.
+
+use crate::control::{glass_plate, window_drag};
+use crate::header::{Act, HEIGHT, Header, Start};
+use crate::text::Found;
+use crate::theme::palette;
+use crate::words::words;
+use crate::{Glyph, Icon, Palette, capsule, control, motion};
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, CursorStyle, DragMoveEvent, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+/// How wide the sidebar is if the app does not say it, and the least and the
+/// most that a drag gives it.
+const WIDTH: f32 = 240.;
+const LIMITS: (f32, f32) = (180., 420.);
+/// What takes the pointer at the edge between both parts.
+const STRIP: f32 = 7.;
+/// From the edge of the sidebar to the middle of its button.
+const BUTTON: f32 = 22.;
+/// Where that button goes without a sidebar, after the traffic lights of a Mac
+/// and without them.
+const LIGHTS: f32 = 104.;
+const CORNER: f32 = 8.;
+/// From the edge of the sidebar, or from its button, to the header.
+const BEFORE_HEADER: f32 = 12.;
+
+type Resize = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// A header, a sidebar and the contents beside it. It fills the window, whose
+/// view paints nothing under it: the ground of both parts is that of the
+/// system, or is drawn here.
+///
+/// As every control it keeps nothing. An app holds the width and whether the
+/// sidebar is shut, and changes them in [`Self::on_resize`] and
+/// [`Self::on_toggle`], or by itself for an entry of a menu.
+#[derive(IntoElement)]
+pub struct Split {
+    id: SharedString,
+    header: Header,
+    sidebar: AnyElement,
+    content: AnyElement,
+    width: f32,
+    limits: (f32, f32),
+    shut: bool,
+    resize: Option<Resize>,
+    toggle: Option<Toggle>,
+}
+
+impl Split {
+    /// The `sidebar` begins below the button that hides it, and `content` below
+    /// the `header`. That one has no [`Header::tabs`].
+    pub fn new(
+        id: impl Into<SharedString>,
+        header: Header,
+        sidebar: impl IntoElement,
+        content: impl IntoElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            header,
+            sidebar: sidebar.into_any_element(),
+            content: content.into_any_element(),
+            width: WIDTH,
+            limits: LIMITS,
+            shut: false,
+            resize: None,
+            toggle: None,
+        }
+    }
+
+    /// From the edge of the window to the contents.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// The least and the most that a drag of the edge gives.
+    pub fn limits(mut self, least: f32, most: f32) -> Self {
+        self.limits = (least, most.max(least));
+        self
+    }
+
+    /// Lets the user drag the edge, and gets the new width.
+    pub fn on_resize(mut self, resize: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.resize = Some(Rc::new(resize));
+        self
+    }
+
+    /// Whether the sidebar is away. It goes and comes with a motion.
+    pub fn shut(mut self, shut: bool) -> Self {
+        self.shut = shut;
+        self
+    }
+
+    /// Shows the button that hides the sidebar, and gets whether it is to be
+    /// shut. A drag far beyond the least width does the same.
+    pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.toggle = Some(Rc::new(toggle));
+        self
+    }
+}
+
+/// What a drag of the edge carries: the sidebar that it belongs to.
+struct Drag(SharedString);
+
+/// The view under the pointer during a drag, which shows nothing.
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// What a drag of the edge to `x` asks for: whether the sidebar is shut, and
+/// how wide it is.
+fn dragged(x: f32, (least, most): (f32, f32), can_shut: bool) -> (bool, f32) {
+    (can_shut && x < least / 2., x.clamp(least, most))
+}
+
+/// Whether the sidebar was shut, and since when it goes or comes.
+#[derive(Default)]
+struct Moves {
+    is_shut: Option<bool>,
+    /// How much of it was there then.
+    from: Option<(f32, Instant)>,
+    open: f32,
+    /// How far beside the edge the pointer holds that.
+    hold: Rc<Cell<f32>>,
+}
+
+impl Moves {
+    /// How much of the sidebar is there.
+    fn follow(&mut self, is_shut: bool, is_still: bool) -> f32 {
+        let to = if is_shut { 0. } else { 1. };
+        if self
+            .is_shut
+            .replace(is_shut)
+            .is_some_and(|it| it != is_shut)
+        {
+            self.from = Some((self.open, Instant::now()));
+        }
+        let way = self
+            .from
+            .filter(|_| !is_still)
+            .map(|(from, since)| (from, motion::slid(since.elapsed())))
+            .filter(|(_, way)| *way < 1.);
+        self.open = match way {
+            Some((from, way)) => from + (to - from) * way,
+            None => {
+                self.from = None;
+                to
+            }
+        };
+        self.open
+    }
+}
+
+/// Where the parts are, from the left edge of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    sidebar: f32,
+    /// How wide the sidebar is, also on its way.
+    width: f32,
+    content: f32,
+}
+
+impl RenderOnce for Split {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = palette(cx);
+        let key = SharedString::from(format!("{}-moves", self.id));
+        let moves = window.use_keyed_state(key, cx, |_, _| Moves::default());
+        let is_still = cx.reduce_motion();
+        let (open, is_moving, hold) = moves.update(cx, |it, _| {
+            let open = it.follow(self.shut, is_still);
+            (open, it.from.is_some(), it.hold.clone())
+        });
+        if is_moving {
+            window.request_animation_frame();
+        }
+        let content = (self.width * open).round();
+        let place = Place {
+            sidebar: content - self.width,
+            width: self.width,
+            content,
+        };
+        let has_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let corner = if has_lights { LIGHTS } else { CORNER };
+        let button = self.toggle.clone().map(|toggle| {
+            let left = (content - BUTTON - control::GLASS / 2.).max(corner);
+            let shut = self.shut;
+            let act: Act = Rc::new(move |window, cx| toggle(!shut, window, cx));
+            (left, act)
+        });
+        // The header keeps off the button, or the traffic lights.
+        let taken = match (&button, has_lights) {
+            (Some((left, _)), _) if content < left + control::GLASS => left + control::GLASS,
+            (None, true) => content.max(LIGHTS - CORNER),
+            _ => content,
+        };
+        let header = self
+            .header
+            .starting(Start::Drawn(taken - content + BEFORE_HEADER));
+        let main = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(place.content))
+            .right_0()
+            .flex()
+            .flex_col()
+            .bg(p.bg)
+            .child(header)
+            .child(div().relative().flex_1().min_h(px(0.)).child(self.content));
+        let sidebar = (open > 0.).then(|| {
+            let bar = div().flex_none().h(px(HEIGHT)).w_full();
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(place.sidebar))
+                .w(px(place.width))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .bg(p.bg_sidebar)
+                .border_r_1()
+                .border_color(p.separator)
+                .child(match cfg!(target_os = "macos") {
+                    true => window_drag(bar),
+                    false => bar,
+                })
+                .child(div().flex_1().min_h(px(0.)).child(self.sidebar))
+        });
+        let button = button.map(|(left, act)| {
+            let names = words(cx);
+            let label = match self.shut {
+                true => names.show_sidebar,
+                false => names.hide_sidebar,
+            };
+            toggle_button(label, act, open, &p, window, cx)
+                .absolute()
+                .top(px((HEIGHT - control::GLASS) / 2.))
+                .left(px(left))
+        });
+        let edge = (self.resize.is_some() && open > 0.).then(|| {
+            let held = hold.clone();
+            edge(self.id.clone(), self.width, self.limits)
+                .left(px(content - STRIP / 2.))
+                .on_mouse_down(MouseButton::Left, move |event, _, _| {
+                    held.set(f32::from(event.position.x) - content);
+                })
+        });
+        let (id, limits, was_shut) = (self.id.clone(), self.limits, self.shut);
+        div()
+            .id(self.id)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(main)
+            .children(sidebar)
+            .children(button)
+            .children(edge)
+            // Also without the edge: the drag that shut the sidebar goes on.
+            .when_some(self.resize, |it, resize| {
+                let toggle = self.toggle;
+                it.on_drag_move(move |event: &DragMoveEvent<Drag>, window, cx| {
+                    if event.drag(cx).0 != id {
+                        return;
+                    }
+                    let x = f32::from(event.event.position.x) - hold.get();
+                    let (shut, width) = dragged(x, limits, toggle.is_some());
+                    if let Some(toggle) = toggle.as_ref().filter(|_| shut != was_shut) {
+                        toggle(shut, window, cx);
+                    }
+                    if !shut {
+                        resize(width, window, cx);
+                    }
+                })
+            })
+    }
+}
+
+/// What the user drags to give the sidebar another width.
+fn edge(id: SharedString, width: f32, (least, most): (f32, f32)) -> Found {
+    div()
+        .id(SharedString::from(format!("{id}-edge")))
+        .test_support()
+        .role(Role::Splitter)
+        .aria_numeric_value(width.into())
+        .aria_min_numeric_value(least.into())
+        .aria_max_numeric_value(most.into())
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(STRIP))
+        .cursor_col_resize()
+        .occlude()
+        .on_drag(Drag(id), |_, _, window, cx| {
+            cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+            cx.new(|_| Nothing)
+        })
+}
+
+/// The button that hides the sidebar. As that of the system it has a capsule
+/// only without the sidebar, and gets it on the way.
+fn toggle_button(
+    label: SharedString,
+    act: Act,
+    open: f32,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Div {
+    let id = SharedString::from("sidebar-toggle");
+    let (focus, ring) = control::focus(id.clone(), true, window, cx);
+    let face = capsule::Face {
+        icon: Some(Glyph::from(Icon::PanelLeft)),
+        label: label.clone(),
+        is_lone: true,
+        ..capsule::Face::default()
+    };
+    let face = face
+        .show(id, false, p, window)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_expanded(open > 0.5)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .track_focus(&focus)
+        .when(ring, |it| {
+            it.child(control::focus_ring(capsule::BUTTON / 2., p))
+        })
+        .on_click(move |_, window, cx| act(window, cx));
+    let ground = div().absolute().inset_0().opacity(1. - open);
+    div()
+        .size(px(control::GLASS))
+        .p(px(1.))
+        .child(glass_plate(ground, control::GLASS / 2., p, window))
+        .child(face)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_stops_at_the_limits_and_shuts_far_beyond() {
+        assert_eq!(dragged(250., LIMITS, true), (false, 250.));
+        assert_eq!(dragged(100., LIMITS, true), (false, 180.));
+        assert_eq!(dragged(80., LIMITS, true), (true, 180.));
+        assert_eq!(dragged(80., LIMITS, false), (false, 180.));
+        assert_eq!(dragged(900., LIMITS, true), (false, 420.));
+    }
+
+    #[test]
+    fn a_sidebar_is_in_its_place_at_first_and_without_motion() {
+        let mut moves = Moves::default();
+        assert_eq!(moves.follow(true, false), 0.);
+        assert_eq!(moves.follow(false, true), 1.);
+        assert!(moves.from.is_none());
+        // It goes on from where it is.
+        assert!(moves.follow(true, false) > 0.9);
+        assert!(moves.follow(false, false) > 0.9);
+    }
+}

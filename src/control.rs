@@ -7,10 +7,13 @@ use crate::theme::{Palette, size, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Global, Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _,
-    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
-    WeakFocusHandle, Window, black, canvas, div, hsla, point, px, transparent_black, white,
+    Global, Hsla, InteractiveElement as _, IntoElement, Keystroke, LineCap, LineJoin, Modifiers,
+    MouseButton, ParentElement as _, PathBuilder, PathStyle, Pixels, Point, SharedString,
+    StrokeOptions, Styled, TextRun, WeakFocusHandle, Window, black, canvas, div, hsla, point, px,
+    transparent_black, white,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub const HEIGHT: f32 = 24.;
 pub const LARGE: f32 = 28.;
@@ -178,6 +181,24 @@ pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
         (false, true) => p.control_text,
         (false, false) => p.overlay(0.26, 0.278),
     }
+}
+
+/// Lets a press on what is at the top of a window move that. The system does so
+/// only with its own title bar.
+pub(crate) fn window_drag(row: Div) -> Div {
+    let held = Rc::new(Cell::new(false));
+    let moved = held.clone();
+    row.on_mouse_down(MouseButton::Left, move |event, window, _| {
+        match event.click_count {
+            2 => window.titlebar_double_click(),
+            _ => held.set(true),
+        }
+    })
+    .on_mouse_move(move |event, window, _| {
+        if moved.take() && event.dragging() {
+            window.start_window_move();
+        }
+    })
 }
 
 /// How far down the shadow of what floats lies, its blur and its strength.

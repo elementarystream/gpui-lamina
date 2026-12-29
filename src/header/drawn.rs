@@ -1,10 +1,10 @@
 //! The header that GPUI draws, with the measures of the system's on macOS 26.
 
 use super::{
-    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, TABS_HEIGHT, TITLE, Tabs,
+    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, Start, TABS_HEIGHT, TITLE, Tabs,
 };
 use crate::capsule::{self, BUTTON, Face};
-use crate::control::{self, focus_ring, glass, glass_shadow};
+use crate::control::{self, focus_ring, glass, glass_shadow, window_drag};
 use crate::icons::{self, Icon, Spot};
 use crate::menu::{Menu, Place};
 use crate::motion::{room_left, unfolded};
@@ -21,7 +21,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled, Toggled, Window, canvas, deferred, div,
     point, px, size as area,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -175,8 +175,12 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let mac = cfg!(target_os = "macos");
     let disabled = header.disabled;
     let has_leading = !header.leading.is_empty();
-    let lights = mac && !window.is_fullscreen();
-    let start = if lights { LIGHTS } else { EDGE };
+    let beside = match header.start {
+        Start::Drawn(start) => Some(start),
+        _ => None,
+    };
+    let lights = mac && !window.is_fullscreen() && beside.is_none();
+    let start = beside.unwrap_or(if lights { LIGHTS } else { EDGE });
     let search = header
         .search
         .take()
@@ -200,7 +204,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
         .text_color(p.text)
         .child(spots.measure("bar", 0.));
     if mac {
-        row = move_window(row);
+        row = window_drag(row);
     }
     let part = || {
         div()
@@ -657,7 +661,7 @@ pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut Ap
         .child(name)
         .child(row);
     match cfg!(target_os = "macos") {
-        true => move_window(bar),
+        true => window_drag(bar),
         false => bar,
     }
 }
@@ -722,24 +726,6 @@ fn tab(
         .when(!disabled, |it| {
             it.on_click(move |_, window, cx| act(window, cx))
         })
-}
-
-/// The header is where the title bar would be. The system moves a window by
-/// that one only.
-fn move_window(row: Div) -> Div {
-    let held = Rc::new(Cell::new(false));
-    let moved = held.clone();
-    row.on_mouse_down(MouseButton::Left, move |event, window, _| {
-        match event.click_count {
-            2 => window.titlebar_double_click(),
-            _ => held.set(true),
-        }
-    })
-    .on_mouse_move(move |event, window, _| {
-        if moved.take() && event.dragging() {
-            window.start_window_move();
-        }
-    })
 }
 
 /// Where a group is, and its number there.

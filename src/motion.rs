@@ -381,6 +381,12 @@ pub(crate) fn room_left(since: Duration) -> Option<f32> {
     (since < seconds(LENGTH)).then_some(left)
 }
 
+/// How far a sidebar has gone or come.
+pub(crate) fn slid(since: Duration) -> f32 {
+    const LENGTH: f32 = 250.;
+    swing(part(since, LENGTH))
+}
+
 /// How far a search field of a header has opened or closed.
 pub(crate) fn unfolded(since: Duration) -> f32 {
     const LENGTH: f32 = 200.;
@@ -561,6 +567,16 @@ mod tests {
             assert_eq!(spring.at(0.), 0.);
             assert!((spring.at(1.) - 1.).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn a_sidebar_slides_as_that_of_the_system() {
+        // Of a way of 296 points.
+        let system = [
+            8., 21., 39., 63., 92., 124., 158., 191., 222., 248., 268., 283., 292., 296.,
+        ];
+        let system = system.map(|it: f32| it / 296.);
+        follows(&system, 1.7, 0.03, slid);
     }
 
     #[test]
