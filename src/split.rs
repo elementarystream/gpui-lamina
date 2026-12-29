@@ -171,6 +171,24 @@ impl Moves {
     }
 }
 
+/// Where the sidebar ends and the contents begin, from the left edge of the
+/// window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Edges {
+    pub sidebar: f32,
+    pub content: f32,
+}
+
+impl Edges {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn both(at: f32) -> Self {
+        Self {
+            sidebar: at,
+            content: at,
+        }
+    }
+}
+
 /// Where the parts are, from the left edge of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
@@ -194,7 +212,7 @@ pub(crate) struct Wanted {
 }
 
 /// The panel of the system: what is free round it, and its corners.
-const PANEL_GAP: f32 = 8.;
+pub(crate) const PANEL_GAP: f32 = 8.;
 const PANEL_RADIUS: f32 = 18.;
 
 /// How the parts are to be drawn.
@@ -221,17 +239,18 @@ impl Split {
             still: cx.reduce_motion(),
             ground: palette(cx).bg,
         };
-        let edge = pane.show(wanted, act);
+        let edges = pane.show(wanted, act);
         let is_moving = pane.moves();
         if is_moving {
             window.request_animation_frame();
         }
         let rest = if self.shut { 0. } else { self.width };
-        let (content, width) = (edge.unwrap_or(rest), self.width - PANEL_GAP);
+        let edges = edges.unwrap_or(Edges::both(rest));
+        let width = self.width - PANEL_GAP;
         let place = Place {
-            sidebar: content - width,
+            sidebar: edges.sidebar - width,
             width,
-            content,
+            content: edges.content,
         };
         let is_clear = pane.is_ready();
         Shown {
@@ -327,6 +346,24 @@ impl RenderOnce for Split {
             None => self.drawn(header, window, cx),
         };
         let place = shown.place;
+        // What is under the panel does not show through it.
+        let under = (place.sidebar + place.width - place.content).max(0.);
+        let content = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(under))
+            .right_0()
+            .when(under > 0., |it| it.overflow_hidden())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-under))
+                    .right_0()
+                    .child(self.content),
+            );
         let main = div()
             .absolute()
             .top_0()
@@ -337,7 +374,7 @@ impl RenderOnce for Split {
             .flex_col()
             .when(!shown.is_clear, |it| it.bg(p.bg))
             .child(shown.header)
-            .child(div().relative().flex_1().min_h(px(0.)).child(self.content));
+            .child(div().relative().flex_1().min_h(px(0.)).child(content));
         let sidebar = shown.has_sidebar.then(|| {
             let gap = if shown.is_panel { PANEL_GAP } else { 0. };
             let bar = div().flex_none().h(px(HEIGHT - gap)).w_full();

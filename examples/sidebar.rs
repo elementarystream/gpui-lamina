@@ -158,13 +158,19 @@ fn open(cx: &mut App) {
         titlebar: Some(Header::title_bar("Sidebar")),
         ..Default::default()
     };
-    let view = |_: &mut Window, cx: &mut App| {
-        cx.new(|_| Example {
-            chosen: 1,
-            width: 296.,
-            is_shut: false,
-            span: 1,
-            back: 0,
+    let view = |window: &mut Window, cx: &mut App| {
+        cx.new(|cx| {
+            cx.observe_window_appearance(window, |_, window, cx| {
+                theme::follow(window.appearance(), cx);
+            })
+            .detach();
+            Example {
+                chosen: 1,
+                width: 296.,
+                is_shut: false,
+                span: 1,
+                back: 0,
+            }
         })
     };
     gpui_kit::open_window(options, cx, view).detach();

@@ -5,7 +5,7 @@
 
 use super::menu;
 use crate::header::Act;
-use crate::split::Wanted;
+use crate::split::{Edges, PANEL_GAP, Wanted};
 use crate::{motion, theme};
 use gpui_kit::{App, AsyncWindowContext, Hsla, Window};
 use objc2::rc::Retained;
@@ -180,6 +180,8 @@ struct Inner {
     moves: Cell<Option<Instant>>,
     /// When the system began to move it, as far as its place tells.
     began: Cell<Option<Instant>>,
+    /// Where the contents began at that time.
+    from: Cell<f32>,
     /// Where the contents begin, if that is not where the app wants them.
     off: Cell<Option<f32>>,
 }
@@ -201,13 +203,14 @@ impl Pane {
             is_waiting: Cell::default(),
             moves: Cell::default(),
             began: Cell::default(),
+            from: Cell::default(),
             off: Cell::default(),
         })))
     }
 
-    /// Makes the sidebar `wanted`. Returns where the contents begin if that is
+    /// Makes the sidebar `wanted`. Returns where the parts are if that is
     /// elsewhere, as on the way.
-    pub fn show(&self, wanted: Wanted, act: Option<Act>) -> Option<f32> {
+    pub fn show(&self, wanted: Wanted, act: Option<Act>) -> Option<Edges> {
         let inner = &self.0;
         inner.act.replace(act);
         let is_new = inner.wanted.replace(Some(wanted)) != Some(wanted);
@@ -219,10 +222,14 @@ impl Pane {
             inner.sync_later();
         }
         match &*inner.built.borrow() {
-            Some(built) if inner.moves.get().is_some() => Some(inner.on_the_way(built, wanted)),
+            Some(built) if inner.moves.get().is_some() => {
+                Some(inner.on_the_way(built, wanted.width))
+            }
             // It goes on the next turn.
-            Some(built) if built.item.isCollapsed() != wanted.shut => Some(built.edge()),
-            _ => inner.off.get(),
+            Some(built) if built.item.isCollapsed() != wanted.shut => {
+                Some(Edges::both(built.edge()))
+            }
+            _ => inner.off.get().map(Edges::both),
         }
     }
 
@@ -274,9 +281,7 @@ impl Inner {
         let Some(built) = Built::new(self, wanted.ground) else {
             return;
         };
-        built
-            .item
-            .setMinimumThickness(f64::from(wanted.least).max(LEAST));
+        built.keep(wanted.least);
         built.controller.view().layoutSubtreeIfNeeded();
         built.set_width(wanted.width);
         built.item.setCollapsed(wanted.shut);
@@ -289,11 +294,20 @@ impl Inner {
 
     /// Where the contents begin in the next frame. What the toolkit draws is on
     /// screen one frame after what the system moves, so this looks ahead.
-    fn on_the_way(&self, built: &Built, wanted: Wanted) -> f32 {
-        let part = (built.edge() / wanted.width).clamp(0., 1.);
-        let way = if wanted.shut { 1. - part } else { part };
-        if way <= 0. {
-            return built.edge();
+    fn on_the_way(&self, built: &Built, width: f32) -> Edges {
+        // It turns round only on the next turn.
+        let shut = built.item.isCollapsed();
+        let (from, edge) = (self.from.get(), built.edge());
+        let to = if shut { 0. } else { width };
+        // The system has a sidebar that comes back before it was away in its
+        // place at once, and moves only the contents.
+        let edges = |content| Edges {
+            sidebar: if !shut && from > 0. { to } else { content },
+            content,
+        };
+        let way = (edge - from) / (to - from);
+        if !way.is_finite() || way <= 0. {
+            return edges(edge);
         }
         let now = Instant::now();
         // The system may not have moved yet for this frame, but it is never
@@ -304,8 +318,7 @@ impl Inner {
         let screen = self.view.window().and_then(|it| it.screen());
         let rate = screen.map_or(60, |it| it.maximumFramesPerSecond()).max(30);
         let ahead = Duration::from_secs_f64(1. / rate as f64);
-        let way = motion::slid(now + ahead - start);
-        wanted.width * if wanted.shut { 1. - way } else { way }
+        edges(from + (to - from) * motion::slid(now + ahead - start))
     }
 
     /// The button is pressed.
@@ -335,10 +348,17 @@ impl Inner {
             } else {
                 self.moves.set(Some(Instant::now()));
                 self.began.take();
+                self.from.set(built.edge());
+                if !wanted.shut {
+                    // The system forgets the width if it was hidden on its way.
+                    built.keep(wanted.width);
+                    built.controller.view().layoutSubtreeIfNeeded();
+                }
                 built.controller.slide();
             }
         }
         if self.moves.get().is_none() {
+            built.keep(wanted.least);
             if !wanted.shut && built.edge() != wanted.width {
                 built.set_width(wanted.width);
             }
@@ -354,6 +374,15 @@ impl Inner {
 }
 
 impl Built {
+    /// The contents begin no further to the left. The system counts without the
+    /// gap round the panel.
+    fn keep(&self, least: f32) {
+        let least = f64::from(least - PANEL_GAP).max(LEAST);
+        if self.item.minimumThickness() != least {
+            self.item.setMinimumThickness(least);
+        }
+    }
+
     fn set_width(&self, width: f32) {
         let split = self.controller.splitView();
         split.setPosition_ofDividerAtIndex(width.into(), 0);
