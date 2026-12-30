@@ -2,15 +2,16 @@
 //! chooses rows, rows on their way to another place, or a column of another
 //! width.
 
-use super::{ABOVE, INSET, Movable, Move, NARROW, Resize, Select};
+use super::{ABOVE, INSET, Key, Movable, Move, NARROW, Resize, Select};
 use crate::Selection;
 use crate::theme::Palette;
 use gpui_kit::{
-    App, Bounds, ContentMask, CursorStyle, DispatchPhase, MouseButton, MouseDownEvent,
+    App, Bounds, ContentMask, CursorStyle, DispatchPhase, ElementId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Subscription, Window, fill, point,
     px, quad, size as area,
 };
 use std::cell::{Cell as Shared, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -47,6 +48,8 @@ pub(super) enum Goes {
         row: usize,
         /// From the top of the row to the pointer.
         grab: Pixels,
+        /// By what the app knows them, in the order of the rows.
+        keys: Option<Vec<ElementId>>,
     },
     Size {
         column: usize,
@@ -82,6 +85,40 @@ pub(super) struct Lifted {
     pub origin: Point<Pixels>,
 }
 
+/// Finds the places of the rows with these keys, and of the one that was pressed.
+/// Those that went are left out.
+fn follow(
+    lifted: &mut Selection,
+    row: &mut usize,
+    keys: &mut Vec<ElementId>,
+    key: &Key,
+    count: usize,
+) {
+    let is_same = |(row, was): (usize, &ElementId)| row < count && key(row) == *was;
+    if lifted.iter().zip(keys.iter()).all(is_same) {
+        return;
+    }
+    let pressed = lifted.iter().position(|it| it == *row);
+    let pressed = pressed.and_then(|at| keys.get(at)).cloned();
+    let known: HashSet<_> = keys.drain(..).collect();
+    let mut places = Vec::new();
+    for place in 0..count {
+        let key = key(place);
+        if known.contains(&key) {
+            if pressed.as_ref() == Some(&key) {
+                *row = place;
+            }
+            places.push(place);
+            keys.push(key);
+        }
+    }
+    // One that went has no place, also if another row is there now.
+    if pressed.is_none_or(|it| !keys.contains(&it)) {
+        *row = usize::MAX;
+    }
+    *lifted = places.into_iter().collect();
+}
+
 /// The press that a table is under, from one frame to the next.
 #[derive(Default)]
 pub(super) struct Presses {
@@ -110,25 +147,64 @@ impl Presses {
         }));
     }
 
-    /// Gives up a press on what is not there any more, and says so.
-    pub fn check(&self, rows: usize, columns: usize) -> bool {
+    /// Follows the pressed rows to their places of now, and gives up a press on
+    /// what is not there any more. Then it says so.
+    pub fn check(
+        &self,
+        rows: usize,
+        columns: usize,
+        key: Option<&Key>,
+        can_move: impl Fn(usize) -> bool,
+    ) -> bool {
         self.count.set((rows, columns));
         let mut now = self.now.borrow_mut();
-        let is_over = now.as_ref().is_some_and(|press| match press.goes {
-            Goes::Choose { .. } => false,
-            Goes::Move { .. } => press.count.0 != rows,
-            Goes::Size { .. } => press.count.1 != columns,
-        });
-        if is_over {
+        let Some(press) = now.as_mut() else {
+            return false;
+        };
+        let is_there = match &mut press.goes {
+            Goes::Choose { .. } => true,
+            Goes::Size { .. } => press.count.1 == columns,
+            Goes::Move { keys: None, .. } if press.count.0 != rows => false,
+            Goes::Move {
+                rows: lifted,
+                row,
+                keys,
+                ..
+            } => {
+                let was = *row;
+                if let Some((keys, key)) = keys.as_mut().zip(key) {
+                    follow(lifted, row, keys, key, rows);
+                }
+                // One that must stay by now does.
+                if !lifted.iter().all(&can_move) {
+                    if let Some(keys) = keys {
+                        let mut places = lifted.iter();
+                        keys.retain(|_| places.next().is_some_and(&can_move));
+                    }
+                    *lifted = lifted.iter().filter(|it| can_move(*it)).collect();
+                }
+                if let Some(first) = lifted.first()
+                    && !lifted.contains(*row)
+                {
+                    *row = first;
+                }
+                // A click is for the row that was pressed.
+                !lifted.is_empty() && (press.is_on || *row == was)
+            }
+        };
+        if !is_there {
             *now = None;
         }
-        is_over
+        !is_there
     }
 
     pub fn lifted(&self) -> Option<Lifted> {
         let now = self.now.borrow();
         let press = now.as_ref().filter(|it| it.is_on)?;
-        let Goes::Move { rows, row, grab } = &press.goes else {
+        let Goes::Move {
+            rows, row, grab, ..
+        } = &press.goes
+        else {
             return None;
         };
         let body = self.body.get();

@@ -8,7 +8,7 @@ What changes for the apps that use this crate, and for the people who use those 
 
 - `Split`: a window with a sidebar that the user can make wider, and hide. On macOS 26 it is the glass panel of the system.
 - `HeaderSegments`: a choice or steps, such as back and forth, in the middle or at the end of a `Header`.
-- `Table`: columns that sort, rows of which one or more can be chosen, and sums at the bottom. It draws only the rows that are seen. A cell can have an icon or any element, and the table stripes, a menu for the right button and an action for a double click. The user can also choose rows by a rectangle, drag them to another place, and make a column wider.
+- `Table`: columns that sort, rows of which one or more can be chosen, and sums at the bottom. It draws only the rows that are seen. A cell can have an icon or any element, and the table stripes, a menu for the right button and an action for a double click. The user can also choose rows by a rectangle, drag them to another place, also in a list that changes meanwhile, and make a column wider.
 - `Graph`, `GraphRow` and `Sparkline`: lines and stacked areas over time, with a moment that is pointed at or held.
 - `Figure` for a number with its caption, `Share` for a part of a whole, and `Placeholder` for a view without contents.
 - `ListRow::source` for the rows of a sidebar as on macOS, and `ListRow::value` for a number at the end.

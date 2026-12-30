@@ -8,9 +8,9 @@ use crate::{Glyph, MenuHandle, Selection, control, menu, scroll};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, ElementId, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas,
     deferred, div, fill, point, px, size as area, uniform_list,
 };
@@ -255,6 +255,7 @@ type Rows = Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<Cell>>;
 type Sort = Rc<dyn Fn((usize, Order), &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(Selection, &mut Window, &mut App)>;
 type Movable = Rc<dyn Fn(usize) -> bool>;
+type Key = Rc<dyn Fn(usize) -> ElementId>;
 type Move = Rc<dyn Fn((Selection, usize), &mut Window, &mut App)>;
 type Resize = Rc<dyn Fn((usize, f32), &mut Window, &mut App)>;
 type Open = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -293,6 +294,7 @@ pub struct Table {
     sort: Option<Sort>,
     select: Option<Select>,
     open: Option<Open>,
+    key: Option<Key>,
     movable: Option<Movable>,
     moves: Option<Move>,
     resize: Option<Resize>,
@@ -325,6 +327,7 @@ impl Table {
             sort: None,
             select: None,
             open: None,
+            key: None,
             movable: None,
             moves: None,
             resize: None,
@@ -402,8 +405,8 @@ impl Table {
     /// Lets the user choose rows by a rectangle, from a press on a row or below
     /// the last one. It is for a table with [`Self::on_select_rows`]. From a row,
     /// the choice goes on with ⇧, and with ⌘ (Ctrl on other systems) the rectangle
-    /// turns what it touches. A press below the rows chooses none first, as it
-    /// always does. Beyond an end the rows scroll.
+    /// turns what it touches. From below the rows it does so with both, and what was
+    /// chosen stays. Beyond an end the rows scroll.
     ///
     /// Something in a cell with an `on_drag` of the app is dragged instead, and
     /// so is a row that [`Self::on_move`] lets go.
@@ -415,9 +418,8 @@ impl Table {
     /// Lets the user drag rows to another place: the chosen ones by one of them,
     /// or a row that is not chosen. The app gets them, and the row before which
     /// they go, which is the number of all rows for the end. Both are places from
-    /// before the move. If the number of rows changes meanwhile, nothing moves. The
-    /// table cannot see that others came in their places, so an app keeps the
-    /// order while the user drags, or looks whether each may still move.
+    /// before the move. If the number of rows changes meanwhile, nothing moves. A
+    /// list whose rows come, go or change their places needs [`Self::row_key`].
     ///
     /// ```
     /// use gpui_lamina::Selection;
@@ -445,6 +447,19 @@ impl Table {
         moves: impl Fn((Selection, usize), &mut Window, &mut App) + 'static,
     ) -> Self {
         self.moves = Some(Rc::new(moves));
+        self
+    }
+
+    /// By what the app knows a row, such as the number of a job, for a list that
+    /// changes while the user drags rows of it to another place. The table then
+    /// finds them in their new places, and leaves out those that went. Each row has
+    /// a key of its own.
+    ///
+    /// The places that [`Self::on_move`] gets are those of the rows as they were
+    /// drawn last. An app whose list can have changed since looks them up in what it
+    /// gave to [`Self::rows`].
+    pub fn row_key<K: Into<ElementId>>(mut self, key: impl Fn(usize) -> K + 'static) -> Self {
+        self.key = Some(Rc::new(move |row| key(row).into()));
         self
     }
 
@@ -848,7 +863,9 @@ impl RenderOnce for Table {
         let key = SharedString::from(format!("{}-pressed", self.id));
         let presses = window.use_keyed_state(key, cx, |_, _| Rc::new(Presses::default()));
         let presses = presses.read(cx).clone();
-        let is_gone = presses.check(self.count, self.columns.len());
+        let is_gone = presses.check(self.count, self.columns.len(), self.key.as_ref(), |row| {
+            self.movable.as_ref().is_none_or(|it| it(row))
+        });
         // The press on a row that waits for its release.
         let key = SharedString::from(format!("{}-waits", self.id));
         let waits = window.use_keyed_state(key, cx, |_, _| Waits::default());
@@ -911,6 +928,7 @@ impl RenderOnce for Table {
         });
         let drag_selects = self.drag_selects && takes_many && self.select.is_some();
         let (movable, has_moves) = (self.movable.clone(), self.moves.is_some());
+        let key = self.key.clone();
         let opens = self.menu.map(|(menu, entries)| {
             Rc::new(
                 move |row: Option<usize>,
@@ -996,7 +1014,7 @@ impl RenderOnce for Table {
                             let (focus, chosen) = (held.clone(), chosen.clone());
                             let (select, open) = (select.clone(), open.clone());
                             let (waits, follow) = (waits.clone(), follows.clone());
-                            let movable = movable.clone();
+                            let (movable, key) = (movable.clone(), key.clone());
                             it.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 // The table would choose none.
                                 cx.stop_propagation();
@@ -1025,15 +1043,19 @@ impl RenderOnce for Table {
                                 }
                                 let from = follow.within(event.position);
                                 if moves {
-                                    let rows = match chosen.contains(at) {
+                                    let rows: Selection = match chosen.contains(at) {
                                         true => chosen.iter().filter(|it| can_move(*it)).collect(),
                                         false => Selection::row(at),
                                     };
                                     let grab = from.y - px(ABOVE + at as f32 * follow.row);
+                                    let keys = key.as_ref();
+                                    let keys =
+                                        keys.map(|key| rows.iter().map(|it| key(it)).collect());
                                     let goes = Goes::Move {
                                         rows,
                                         row: at,
                                         grab,
+                                        keys,
                                     };
                                     follow.presses.begin(event.position, goes, None);
                                 } else if drag_selects {
@@ -1144,15 +1166,19 @@ impl RenderOnce for Table {
             let (focus, selected) = (focus.clone(), selected.clone());
             it.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 window.focus(&focus, cx);
-                if !selected.is_empty() {
-                    select(Selection::default(), window, cx);
+                let keys = event.modifiers;
+                let (how, before) = match drag_selects && (keys.shift || keys.secondary(cx)) {
+                    true => (How::Turn, (*selected).clone()),
+                    false => (How::Only, Selection::default()),
+                };
+                if how == How::Only && !selected.is_empty() {
+                    select(before.clone(), window, cx);
                 }
                 if drag_selects {
                     let from = follow.within(event.position);
-                    let none = Selection::default();
-                    let (how, before) = (How::Only, none.clone());
+                    let sent = Some(before.clone());
                     let goes = Goes::Choose { from, how, before };
-                    follow.presses.begin(event.position, goes, Some(none));
+                    follow.presses.begin(event.position, goes, sent);
                 }
                 cx.stop_propagation();
             })

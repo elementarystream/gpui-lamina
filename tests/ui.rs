@@ -1345,6 +1345,7 @@ struct Queue {
     names: Vec<usize>,
     widths: [f32; 2],
     is_marked: bool,
+    is_keyed: bool,
     count: Entity<InputState>,
     log: Vec<SharedString>,
 }
@@ -1406,7 +1407,13 @@ impl Render for Queue {
                              cx: &mut Context<Self>| {
                     this.say(format!("{:?} to {to}", rows.iter().collect::<Vec<_>>()), cx);
                 };
-                table.movable(|row| row > 2).on_move(cx.processor(moves))
+                let (movable, keys) = (self.names.clone(), self.names.clone());
+                let table = table.movable(move |row| movable[row] > 2);
+                let table = table.on_move(cx.processor(moves));
+                match self.is_keyed {
+                    true => table.row_key(move |row| keys[row]),
+                    false => table,
+                }
             }
         };
         let press = cx.processor(|this: &mut Self, (), window: &mut Window, cx| {
@@ -1466,6 +1473,7 @@ fn queue(cx: &mut TestAppContext, is_marked: bool) -> (WindowHandle<Root>, Entit
             names: (0..30).collect(),
             widths: [100., 80.],
             is_marked,
+            is_keyed: false,
             count: cx.new(|cx| InputState::new(window, cx)),
             log: Vec::new(),
         });
@@ -1553,6 +1561,25 @@ fn a_rectangle_chooses_the_rows_it_touches(cx: &mut TestAppContext) {
             swipe(&[from, from - point(px(0.), px(60.))], none, window, cx);
             assert!(rows(cx).len() == 1, "{:?}", rows(cx));
         }
+        // From below the rows the choice stays with a key, as in AppKit.
+        page.update(cx, |page, cx| {
+            page.names.truncate(6);
+            page.chosen = [0, 4].into_iter().collect();
+            cx.notify();
+        });
+        for keys in [Modifiers::secondary_key(cx), Modifiers::shift()] {
+            swipe(&[at[7]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 4]);
+            carry(&[at[7], at[4]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 5]);
+            release(at[4], window, cx);
+            swipe(&[at[7], at[4], at[5], at[7]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 5]);
+            swipe(&[at[7], at[4]], keys, window, cx);
+        }
+        assert_eq!(rows(cx), [0, 4]);
+        swipe(&[at[7]], none, window, cx);
+        assert_eq!(rows(cx), [0; 0]);
         // Rows that went away meanwhile are not chosen, also when none is left.
         for left in [3, 0] {
             carry(&[at[2], at[6]], Modifiers::secondary_key(cx), window, cx);
@@ -1613,6 +1640,66 @@ fn rows_go_to_another_place(cx: &mut TestAppContext) {
         let button = window.find(("retry", 4_usize)).bounds().center();
         swipe(&[button, at[7]], none, window, cx);
         assert_eq!(log(cx), [""; 0]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn rows_with_keys_go_on_in_a_list_that_changes(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, false);
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |page, _| page.is_keyed = true);
+        settle(window, cx);
+        let at: Vec<_> = (0..9).map(|row| in_row(row, window)).collect();
+        let below = point(px(0.), px(8.));
+        // Drags the job in row 5, with that in row 4 and 6 if they are chosen,
+        // while the list becomes another one.
+        let drags = |chosen: &[usize], names: &[usize], window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                (page.names, page.chosen) = ((0..12).collect(), chosen.iter().copied().collect());
+                cx.notify();
+            });
+            carry(&[at[5], at[7]], Modifiers::default(), window, cx);
+            page.update(cx, |page, cx| {
+                page.names = names.to_vec();
+                page.chosen = Selection::default();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[7] + below, window, cx);
+            page.update(cx, |page, _| std::mem::take(&mut page.log))
+        };
+        let less = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(drags(&[], &less, window, cx), ["[4] to 8"]);
+        let more = [20, 21, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        // They are at that place by now.
+        assert_eq!(drags(&[4, 5, 6], &more, window, cx), [""; 0]);
+        let turned = [5, 1, 2, 3, 0, 4, 9, 8, 7, 6];
+        assert_eq!(drags(&[4, 5, 6], &turned, window, cx), ["[0, 5, 9] to 8"]);
+        // Without the one that was pressed, and without all of them.
+        let others = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10];
+        assert_eq!(drags(&[4, 5, 6], &others, window, cx), ["[4, 5] to 8"]);
+        assert_eq!(drags(&[5], &others, window, cx), [""; 0]);
+        assert_eq!(drags(&[5], &[], window, cx), [""; 0]);
+        // A click is for the row that was pressed.
+        for (names, chosen) in [
+            (&less[..], &[][..]),
+            (&others[..5], &[]),
+            (&more[2..], &[5]),
+        ] {
+            page.update(cx, |page, cx| {
+                (page.names, page.chosen) = ((0..12).collect(), Selection::default());
+                cx.notify();
+            });
+            carry(&[at[5]], Modifiers::default(), window, cx);
+            page.update(cx, |page, cx| {
+                page.names = names.to_vec();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[5], window, cx);
+            assert!(page.read(cx).chosen.iter().eq(chosen.iter().copied()));
+        }
     })
     .unwrap();
 }
