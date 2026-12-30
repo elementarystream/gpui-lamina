@@ -4,6 +4,7 @@
 //! brings its own with [`set_look`]. The mode follows the system;
 //! `LAMINA_THEME=light` or `dark` overrides it.
 
+use crate::around::Around;
 use crate::platform;
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
@@ -295,6 +296,60 @@ impl Palette {
     /// The same without the keyboard.
     pub(crate) fn row_resting(&self) -> Hsla {
         self.overlay(0.139, 0.152)
+    }
+
+    /// The line between two chosen rows.
+    pub(crate) fn row_rule(&self, held: bool) -> Hsla {
+        match held {
+            true => self.on_accent.opacity(0.132),
+            false => self.overlay(0.045, 0.062),
+        }
+    }
+
+    /// The ground of every other row.
+    pub(crate) fn stripe(&self) -> Hsla {
+        self.overlay(0.0447, 0.047)
+    }
+
+    /// The same colours for what lies on the ground of a chosen row, where
+    /// AppKit draws in white of several strengths.
+    pub(crate) fn over_accent(mut self) -> Self {
+        let ink = self.on_accent;
+        let ground = ink.opacity(0.162);
+        for text in [
+            &mut self.text,
+            &mut self.text2,
+            &mut self.accent_text,
+            &mut self.ok_text,
+            &mut self.warn_text,
+            &mut self.err_text,
+            &mut self.control_text,
+        ] {
+            *text = ink;
+        }
+        self.text3 = ink.opacity(0.733);
+        for tint in [
+            &mut self.tile,
+            &mut self.accent_tint,
+            &mut self.ok_tint,
+            &mut self.warn_tint,
+            &mut self.err_tint,
+            &mut self.control,
+            &mut self.hover,
+        ] {
+            *tint = ground;
+        }
+        for pressed in [
+            &mut self.control_pressed,
+            &mut self.pressed,
+            &mut self.err_border,
+        ] {
+            *pressed = ink.opacity(0.344);
+        }
+        self.text_disabled = ink.opacity(0.434);
+        self.control_disabled = ink.opacity(0.088);
+        self.focus_ring = ink.opacity(0.6);
+        self
     }
 
     /// The accent of a control that is on and disabled. That of AppKit is a
@@ -610,8 +665,15 @@ pub fn sidebar_ground(window: &Window, cx: &App) -> Hsla {
     }
 }
 
+/// The colours of the theme. In a row that is chosen and has the keyboard they
+/// are those that can be read on its accent colour, for what an app draws in the
+/// cells of a [`crate::Table`] too.
 pub fn palette(cx: &App) -> Palette {
-    theme(cx).palette
+    let palette = theme(cx).palette;
+    match Around::now().on_accent {
+        true => palette.over_accent(),
+        false => palette,
+    }
 }
 
 /// Text sizes in points.

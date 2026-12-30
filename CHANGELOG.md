@@ -8,11 +8,13 @@ What changes for the apps that use this crate, and for the people who use those 
 
 - `Split`: a window with a sidebar that the user can make wider, and hide. On macOS 26 it is the glass panel of the system.
 - `HeaderSegments`: a choice or steps, such as back and forth, in the middle or at the end of a `Header`.
-- `Table`: columns that sort, a row that can be chosen, and sums at the bottom. It draws only the rows that are seen.
+- `Table`: columns that sort, rows of which one or more can be chosen, and sums at the bottom. It draws only the rows that are seen. A cell can have an icon or any element, and the table stripes, a menu for the right button and an action for a double click.
 - `Graph`, `GraphRow` and `Sparkline`: lines and stacked areas over time, with a moment that is pointed at or held.
 - `Figure` for a number with its caption, `Share` for a part of a whole, and `Placeholder` for a view without contents.
 - `ListRow::source` for the rows of a sidebar as on macOS, and `ListRow::value` for a number at the end.
 - `Segmented::capsule` for round ends.
+- `ProgressBar::tone` and `ProgressBar::height`, `Button::small`, `Choice::icon` for a `PopupButton`, and `ListRow::leading` for a badge before the name.
+- Buttons, badges and texts on the accent colour of a chosen row are white. In the cells of a `Table` an app gets those colours from `palette`, too.
 
 ### Changed
 

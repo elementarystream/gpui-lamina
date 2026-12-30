@@ -3,7 +3,7 @@
 //! about 6 points.
 
 use crate::around;
-use crate::theme::{Palette, size, theme};
+use crate::theme::{Palette, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 pub const HEIGHT: f32 = 24.;
 pub const LARGE: f32 = 28.;
+/// Of a small button, for the rows of a table.
+pub const SMALL: f32 = 20.;
 pub const RADIUS: f32 = 6.;
 /// The side of a check box or radio button.
 pub const TOGGLE: f32 = 16.;
@@ -409,8 +411,8 @@ pub(crate) fn text_lines(
 
 /// A label in the middle of a whole number of points, as AppKit places it.
 /// `scale` is that of an alert which comes or goes.
-pub(crate) fn label(text: SharedString, scale: f32, window: &Window, cx: &App) -> Div {
-    let width = text_width(&text, size::BASE, FontWeight::NORMAL, window, cx);
+pub(crate) fn label(text: SharedString, size: f32, scale: f32, window: &Window, cx: &App) -> Div {
+    let width = text_width(&text, size, FontWeight::NORMAL, window, cx);
     let left = label_left(width.into());
     div()
         .w(width.ceil() * scale)

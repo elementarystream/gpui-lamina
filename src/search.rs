@@ -5,7 +5,7 @@ use crate::around;
 use crate::control;
 use crate::form::select_on_entry;
 use crate::icons::{self, Icon, Spot};
-use crate::theme::{palette, size};
+use crate::theme::{size, theme};
 use crate::words::words;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputState};
@@ -149,7 +149,7 @@ fn clear_sign(side: f32, spot: Spot, color: Hsla, ground: Hsla, window: &Window)
 
 impl RenderOnce for SearchField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = palette(cx);
+        let p = theme(cx).palette;
         let (shape, spot) = match (self.in_bar, self.is_small) {
             (true, _) => (IN_BAR, Spot::Field),
             (false, true) => (SMALL, Spot::SmallField),
@@ -232,7 +232,7 @@ impl RenderOnce for SearchField {
             true => control::glass_plate(div().relative(), radius, &p, window),
             false => control::round_field(radius, focused && around::is_active(window), &p),
         };
-        field
+        around::takes_press(field)
             .h(px(shape.height))
             .flex()
             .items_center()

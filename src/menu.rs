@@ -9,7 +9,7 @@ use crate::platform;
 use crate::popover::Layer;
 use crate::text::Found;
 use crate::text::tip;
-use crate::theme::{Palette, palette, size};
+use crate::theme::{Palette, palette, size, theme};
 use crate::{Glyph, Icon, icon};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
@@ -991,7 +991,8 @@ fn list(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let p = palette(cx);
+    // Not those of a chosen row that the button is in.
+    let p = theme(cx).palette;
     let (opacity, is_lit) = look;
     let is_open = state.read(cx).is_open();
     let lit = menu.lit.get(level).copied().flatten();
@@ -1183,6 +1184,21 @@ pub(crate) fn opens_menu(
         .on_click(move |_, window, cx| show(false, window, cx))
 }
 
+/// An icon with its room before the label of a button that shows a choice.
+const CHOICE_ICON: f32 = 17.;
+const CHOICE_ICON_GAP: f32 = 2.;
+
+/// What such a button shows of an entry. A label without room ends in dots.
+fn face(icon: Option<Glyph>, label: SharedString, color: Hsla, window: &Window) -> Div {
+    let icon = icon.map(|it| icons::mark(it, Spot::Button, color, window).element);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(CHOICE_ICON_GAP))
+        .children(icon)
+        .child(div().min_w_0().truncate().child(label))
+}
+
 /// A button that opens a menu.
 #[derive(IntoElement)]
 pub struct MenuButton {
@@ -1291,17 +1307,22 @@ impl RenderOnce for MenuButton {
         // As in AppKit, the button has room for the widest of its entries, so
         // that its width stays when the choice changes.
         let widths = (self.choice && self.width.is_none()).then(|| {
-            let labels = self.entries.iter().map(|it| div().child(it.label.clone()));
+            let faces = self.entries.iter();
+            let faces = faces.map(|it| face(it.icon.clone(), it.label.clone(), color, window));
             div()
                 .h_0()
                 .overflow_hidden()
                 .invisible()
-                .children(labels.collect::<Vec<_>>())
+                .children(faces.collect::<Vec<_>>())
         });
         let is_long = self.width.is_some_and(|width| {
             let normal = FontWeight::NORMAL;
             let label = control::text_width(&self.label, size::BASE, normal, window, cx);
-            f32::from(label) > width - if self.choice { 45. } else { 42. }
+            let icon = match self.choice && self.icon.is_some() {
+                true => CHOICE_ICON,
+                false => 0.,
+            };
+            f32::from(label) > width - icon - if self.choice { 45. } else { 42. }
         });
         let entries = Rc::new(self.entries);
         let spoken = match self.spoken {
@@ -1361,18 +1382,22 @@ impl RenderOnce for MenuButton {
             .text_size(px(size::BASE))
             .text_color(color)
             .when(is_seen, |it| it.bg(lit))
-            .when_some(self.icon, |it, name| {
+            .when_some(self.icon.clone().filter(|_| !choice), |it, name| {
                 it.child(icons::mark(name, Spot::Button, color, window).element)
             })
-            .when(!self.label.is_empty(), |it| {
-                it.child(
-                    div()
-                        .flex_1()
-                        .when(self.width.is_some(), |it| it.min_w_0().truncate())
-                        .child(self.label)
-                        .children(widths),
-                )
-            })
+            .when(
+                !self.label.is_empty() || choice && self.icon.is_some(),
+                |it| {
+                    let icon = self.icon.filter(|_| choice);
+                    it.child(
+                        div()
+                            .flex_1()
+                            .when(self.width.is_some(), |it| it.min_w_0().overflow_hidden())
+                            .child(face(icon, self.label, color, window))
+                            .children(widths),
+                    )
+                },
+            )
             .map(|it| match (self.choice, self.disabled) {
                 _ if bare => it,
                 (true, _) => it.child(control::choice_arrows(color)),
@@ -1442,6 +1467,13 @@ impl MenuHandle {
 
     pub fn is_open(&self, cx: &App) -> bool {
         self.0.read(cx).is_open()
+    }
+
+    /// The entries that it was opened with, while it is open. No two openings
+    /// have the same ones.
+    pub(crate) fn opening(&self, cx: &App) -> Option<Rc<Vec<Entry>>> {
+        let menu = self.0.read(cx);
+        menu.versions.first().filter(|_| menu.is_open()).cloned()
     }
 
     /// Opens it at the pointer. The press may go on to an entry, and nothing

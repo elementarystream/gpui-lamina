@@ -1,13 +1,13 @@
 //! A panel with an arrow beside what opened it, as a popover of macOS 26. It
 //! takes no room and lies over the rest of the window.
 
-use crate::around::Around;
+use crate::around::{Around, Within};
 use crate::control::{self, Float, float, float_edges};
 use crate::header::PanelSpot;
 use crate::menu;
 use crate::motion::{Close, Kind, Look};
 use crate::stay::Stay;
-use crate::theme::{Palette, palette, size};
+use crate::theme::{Palette, size, theme};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -127,7 +127,9 @@ fn side(button: Bounds<Pixels>, height: Pixels, window: Pixels, above: bool) -> 
 
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = palette(cx);
+        // Also over a chosen row it has a ground of its own.
+        let p = theme(cx).palette;
+        let around = Around::no_row();
         let stay = Stay::follow(&self.id, window, cx);
         let (focus, entered, look, goes, close) = {
             let stay = stay.read(cx);
@@ -179,7 +181,7 @@ impl RenderOnce for Popover {
                     window.prevent_default();
                 }
             })
-            .children(self.children)
+            .children(self.children.into_iter().map(|it| Within(around, it)))
             .when(goes, |it| it.child(cover()))
             // Tab goes round in the panel, so that Escape still reaches it.
             .focus_trap(self.id, &focus);

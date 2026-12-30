@@ -1,7 +1,7 @@
 //! The rows of a list or a sidebar.
 
 use crate::Glyph;
-use crate::around;
+use crate::around::{self, Around, Within};
 use crate::control::{self, focus_ring};
 use crate::icons::{self, Icon, Spot, icon};
 use crate::sign::Tone;
@@ -34,6 +34,7 @@ pub struct ListRow {
     detail: Option<SharedString>,
     tone: Tone,
     icon: Option<(Glyph, Option<Hsla>)>,
+    leading: Vec<AnyElement>,
     is_selected: bool,
     is_resting: bool,
     is_low: bool,
@@ -53,6 +54,7 @@ impl ListRow {
             detail: None,
             tone: Tone::Neutral,
             icon: None,
+            leading: Vec::new(),
             is_selected: false,
             is_resting: false,
             is_low: false,
@@ -84,6 +86,12 @@ impl ListRow {
 
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon = self.icon.map(|(icon, _)| (icon, Some(color)));
+        self
+    }
+
+    /// An element between the icon and the name, for example a [`crate::Badge`].
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading.push(element.into_any_element());
         self
     }
 
@@ -243,6 +251,11 @@ impl RenderOnce for ListRow {
                     )
                 })
         });
+        let around = Around {
+            on_accent: is_held,
+            ..Around::now()
+        };
+        let on_ground = |element| Within(around, element);
         div()
             .id(self.id)
             .test_support()
@@ -266,8 +279,9 @@ impl RenderOnce for ListRow {
             .line_height(px(if self.is_source { 16. } else { 17. }))
             .when_some(ground, |it, color| it.bg(color))
             .children(icon_)
+            .children(self.leading.into_iter().map(on_ground))
             .child(text)
-            .children(self.children)
+            .children(self.children.into_iter().map(on_ground))
             .children(value)
             .when(self.leads_on, |it| {
                 it.child(icon(Icon::ChevronRight, 14., color(p.text3)))
