@@ -98,6 +98,29 @@ impl Selection {
         self
     }
 
+    /// With the rows from one to another chosen that were not, and not those that
+    /// were.
+    pub(crate) fn turned(mut self, from: usize, to: usize) -> Self {
+        let span = from.min(to)..from.max(to).saturating_add(1);
+        let both = |it: &Range<usize>| it.start.max(span.start)..it.end.min(span.end);
+        let had: Vec<_> = self.spans.iter().map(both).collect();
+        self.add(span);
+        for span in had.into_iter().filter(|it| !it.is_empty()) {
+            self.remove(span);
+        }
+        (self.anchor, self.cursor) = (Some(from), Some(to));
+        self
+    }
+
+    /// Whether these rows would stay where they are, moved before that one.
+    pub(crate) fn is_at(&self, before: usize) -> bool {
+        match self.spans.as_slice() {
+            [] => true,
+            [one] => (one.start..=one.end).contains(&before),
+            _ => false,
+        }
+    }
+
     /// Without what is beyond so many rows.
     pub(crate) fn within(mut self, count: usize) -> Self {
         self.remove(count..usize::MAX);
@@ -179,6 +202,23 @@ mod tests {
         assert_eq!(chosen.cursor(), Some(1));
         assert_eq!(rows(&Selection::default().through(4)), [4]);
         assert_eq!(rows(&Selection::from_iter([2]).through(4)), [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_rectangle_turns_what_it_touches() {
+        let chosen = Selection::from_iter([1, 2, 5, 9]);
+        let turned = chosen.clone().turned(6, 2);
+        assert_eq!(rows(&turned), [1, 3, 4, 6, 9]);
+        assert_eq!(turned.cursor(), Some(2));
+        assert_eq!(rows(&turned.turned(2, 6)), rows(&chosen));
+    }
+
+    #[test]
+    fn rows_beside_a_place_are_at_it() {
+        let two = Selection::row(3).through(4);
+        let at = |place| two.is_at(place);
+        assert_eq!([2, 3, 4, 5, 6].map(at), [false, true, true, true, false]);
+        assert!(!two.clone().toggled(7).is_at(4));
     }
 
     #[test]

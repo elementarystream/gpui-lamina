@@ -2,6 +2,7 @@
 //! with `draw_all` and without motion, all that floats is there and gone at
 //! once.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Root;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,8 +10,9 @@ use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, ScrollDelta, ScrollEvent,
-    SharedString, Styled as _, TestAppContext, Window, WindowHandle, div, point, px, size,
+    MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Role, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+    Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
@@ -1332,6 +1334,359 @@ fn the_right_button_opens_a_menu_and_chooses_nothing(cx: &mut TestAppContext) {
         window.press("down", cx);
         settle(window, cx);
         assert_eq!(page.read(cx).chosen(), [2]);
+    })
+    .unwrap();
+}
+
+/// A table whose rows and columns can be dragged, on a ground that hears of
+/// presses.
+struct Queue {
+    chosen: Selection,
+    names: Vec<usize>,
+    widths: [f32; 2],
+    is_marked: bool,
+    count: Entity<InputState>,
+    log: Vec<SharedString>,
+}
+
+impl Queue {
+    fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.log.push(what.into());
+        cx.notify();
+    }
+}
+
+impl Render for Queue {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = self.names.clone();
+        let rows = move |at: usize, _: &mut Window, _: &mut App| {
+            let name = div().id(("grip", at)).w(px(30.)).child("::");
+            let name = name
+                .on_drag(at, |_, _, _, cx| cx.new(|_| gpui_kit::Empty))
+                .test_support();
+            let retry = Button::new(("retry", at), "Retry").small();
+            let cells = vec![
+                Cell::new(format!("job {}", names[at])).child(name),
+                Cell::element("Retry", retry.on_click(|_, _, _| {})),
+                Cell::new("9 KB"),
+            ];
+            match at {
+                1 => vec![
+                    cells.into_iter().next().unwrap(),
+                    Cell::new("long").spans(2),
+                ],
+                _ => cells,
+            }
+        };
+        let columns = [
+            Column::new("Name").sorts(Order::Up),
+            Column::new("State").width(self.widths[0]),
+            Column::new("Size").width(self.widths[1]),
+        ];
+        let table = Table::new("queue", "Queue", columns)
+            .rows(self.names.len(), rows)
+            .ruled()
+            .total([Cell::new("9 jobs").spans(3)])
+            .on_sort(cx.processor(|this: &mut Self, by, _, cx| this.say(format!("{by:?}"), cx)))
+            .selected_rows(self.chosen.clone())
+            .on_select_rows(cx.processor(|this: &mut Self, rows: Selection, _, cx| {
+                this.chosen = rows;
+                cx.notify();
+            }))
+            .on_resize(cx.processor(|this: &mut Self, (at, width), _, cx| {
+                this.widths[at - 1] = width;
+                cx.notify();
+            }));
+        let table = match self.is_marked {
+            true => table.drag_selects(),
+            false => {
+                let moves = |this: &mut Self,
+                             (rows, to): (Selection, usize),
+                             _: &mut Window,
+                             cx: &mut Context<Self>| {
+                    this.say(format!("{:?} to {to}", rows.iter().collect::<Vec<_>>()), cx);
+                };
+                table.movable(|row| row > 2).on_move(cx.processor(moves))
+            }
+        };
+        let press = cx.processor(|this: &mut Self, (), window: &mut Window, cx| {
+            if !window.default_prevented() {
+                this.say("ground", cx);
+            }
+        });
+        div()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                press((), window, cx)
+            })
+            .child(div().h(px(300.)).child(table))
+            .child(
+                div()
+                    .flex()
+                    .child(Button::new("other", "Download"))
+                    .child(Button::new("off", "Upload").disabled(true))
+                    .child(Checkbox::new("check", "Check", true).disabled(true))
+                    .child(Switch::new("switch", "Switch", true, |_, _, _| {}).disabled(true))
+                    .child(
+                        PopupButton::new(
+                            "popup",
+                            "Popup",
+                            "a",
+                            [Choice::new("a", "A")],
+                            |_, _, _| {},
+                        )
+                        .disabled(true),
+                    )
+                    .child(
+                        Segmented::new(
+                            "segments",
+                            "Segments",
+                            "a",
+                            [Choice::new("a", "A")],
+                            |_, _, _| {},
+                        )
+                        .disabled(true),
+                    )
+                    .child(IconButton::new("icon", Icon::Trash, "Remove"))
+                    .child(Stepper::new("step", "Count", &self.count, |_, _, _| {})),
+            )
+    }
+}
+
+fn queue(cx: &mut TestAppContext, is_marked: bool) -> (WindowHandle<Root>, Entity<Queue>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(500.), px(400.)), |window, cx| {
+        let view = cx.new(|cx| Queue {
+            chosen: Selection::default(),
+            names: (0..30).collect(),
+            widths: [100., 80.],
+            is_marked,
+            count: cx.new(|cx| InputState::new(window, cx)),
+            log: Vec::new(),
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+/// Presses, goes from place to place and releases, with those keys held.
+fn swipe(path: &[Point<Pixels>], modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    carry(path, modifiers, window, cx);
+    release(*path.last().unwrap(), window, cx);
+}
+
+fn release(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let up = MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    };
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    settle(window, cx);
+}
+
+/// The same without the release.
+fn carry(path: &[Point<Pixels>], modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    settle(window, cx);
+    let down = MouseDownEvent {
+        button: MouseButton::Left,
+        position: path[0],
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    settle(window, cx);
+    for position in &path[1..] {
+        let event = MouseMoveEvent {
+            position: *position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        };
+        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+        settle(window, cx);
+    }
+}
+
+/// A place in a row that is on no control.
+fn in_row(row: usize, window: &Window) -> Point<Pixels> {
+    let bounds = window
+        .find(SharedString::from(format!("queue-row-{row}")))
+        .bounds();
+    point(bounds.right() - px(20.), bounds.center().y)
+}
+
+#[gpui_kit::test]
+fn a_rectangle_chooses_the_rows_it_touches(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let rows = |cx: &App| page.read(cx).chosen.iter().collect::<Vec<_>>();
+        let at: Vec<_> = (0..8).map(|row| in_row(row, window)).collect();
+        let none = Modifiers::default();
+        swipe(&[at[5], at[3], at[1], at[2]], none, window, cx);
+        assert_eq!(rows(cx), [2, 3, 4, 5]);
+        swipe(&[at[1], at[3]], Modifiers::secondary_key(cx), window, cx);
+        assert_eq!(rows(cx), [1, 4, 5]);
+        swipe(&[at[7], at[6]], Modifiers::shift(), window, cx);
+        assert_eq!(rows(cx).last(), Some(&6));
+        // A click is none.
+        swipe(&[at[4], at[4] + point(px(1.), px(1.))], none, window, cx);
+        assert_eq!(rows(cx), [4]);
+        page.update(cx, |page, cx| {
+            page.chosen = Selection::default();
+            cx.notify();
+        });
+        swipe(&[at[2], at[5]], Modifiers::shift(), window, cx);
+        assert_eq!(rows(cx), [2, 3, 4, 5]);
+        swipe(&[at[4]], none, window, cx);
+        // What the app drags, and a button, are not for the rectangle.
+        for from in ["grip", "retry"] {
+            let from = window.find((from, 6_usize)).bounds().center();
+            swipe(&[from, from - point(px(0.), px(60.))], none, window, cx);
+            assert!(rows(cx).len() == 1, "{:?}", rows(cx));
+        }
+        // Rows that went away meanwhile are not chosen, also when none is left.
+        for left in [3, 0] {
+            carry(&[at[2], at[6]], Modifiers::secondary_key(cx), window, cx);
+            page.update(cx, |page, cx| {
+                page.names.truncate(left);
+                page.chosen = Selection::default();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[0] - point(px(0.), px(20.)), window, cx);
+            assert!(rows(cx).iter().all(|it| *it < left), "{:?}", rows(cx));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn rows_go_to_another_place(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, false);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let at: Vec<_> = (0..9).map(|row| in_row(row, window)).collect();
+        let none = Modifiers::default();
+        let log = |cx: &mut App| page.update(cx, |page, _| std::mem::take(&mut page.log));
+        let rows = |cx: &App| page.read(cx).chosen.iter().collect::<Vec<_>>();
+        let below = point(px(0.), px(8.));
+        swipe(&[at[4], at[5], at[6] + below], none, window, cx);
+        assert_eq!(log(cx), ["[4] to 7"]);
+        assert!(rows(cx).is_empty());
+        // The press waits for the release.
+        carry(&[at[4]], none, window, cx);
+        assert!(rows(cx).is_empty());
+        swipe(&[at[4]], none, window, cx);
+        assert_eq!(rows(cx), [4]);
+        page.update(cx, |page, cx| {
+            page.chosen = [1, 4, 5].into_iter().collect();
+            cx.notify();
+        });
+        swipe(&[at[5], at[7] + below], none, window, cx);
+        assert_eq!(log(cx), ["[4, 5] to 8"]);
+        // Where they are, between those that stay, beside the table, and after
+        // Escape nothing goes anywhere.
+        swipe(&[at[4], at[7], at[4]], none, window, cx);
+        swipe(&[at[4], at[0] + below], none, window, cx);
+        swipe(&[at[4], at[4] - point(px(900.), px(0.))], none, window, cx);
+        swipe(&[at[1], at[6]], none, window, cx);
+        carry(&[at[4], at[7]], none, window, cx);
+        window.press("escape", cx);
+        release(at[8] + below, window, cx);
+        // Nor when a row went away meanwhile.
+        carry(&[at[4], at[7]], none, window, cx);
+        page.update(cx, |page, cx| {
+            page.names.pop();
+            cx.notify();
+        });
+        settle(window, cx);
+        release(at[7] + below, window, cx);
+        let button = window.find(("retry", 4_usize)).bounds().center();
+        swipe(&[button, at[7]], none, window, cx);
+        assert_eq!(log(cx), [""; 0]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_line_between_two_titles_goes_with_the_pointer(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let edge = |at: usize, window: &Window| {
+            let bounds = window.find((SharedString::from("queue"), at)).bounds();
+            point(bounds.right(), bounds.center().y)
+        };
+        let none = Modifiers::default();
+        for (line, by) in [(0, 30.), (1, -25.), (0, -50.)] {
+            let from = edge(line, window) - point(px(1.), px(0.));
+            swipe(&[from, from + point(px(by), px(0.))], none, window, cx);
+            let to = edge(line, window) - point(px(1.), px(0.));
+            assert!(
+                (to.x - from.x - px(by)).abs() < px(1.),
+                "{line} {by}: {to:?}"
+            );
+        }
+        // Not over the room that the first column needs, and no sort.
+        let from = edge(0, window);
+        swipe(&[from, from - point(px(900.), px(0.))], none, window, cx);
+        assert_eq!(edge(0, window).x, px(10. + 60.));
+        assert_eq!(page.read(cx).log, [""; 0]);
+        // The wide cell ends where the last column does.
+        window.click((SharedString::from("queue"), 0_usize), cx);
+        assert_eq!(page.read(cx).log, ["(0, Up)"]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn only_a_press_on_the_ground_gets_there(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let mut places = vec![in_row(2, window)];
+        for at in 0..3_usize {
+            let title = window.find((SharedString::from("queue"), at)).bounds();
+            places.extend([title.center(), title.top_right()]);
+        }
+        places.push(window.find(("retry", 3_usize)).bounds().center());
+        let table = window.find("queue").bounds();
+        places.push(table.bottom_left() + point(px(30.), px(-8.)));
+        places.push(table.bottom_right() - point(px(5.), px(100.)));
+        places.push(table.origin + point(px(3.), px(100.)));
+        let mut leaks = Vec::new();
+        for id in [
+            "other", "icon", "off", "check", "switch", "popup", "segments",
+        ] {
+            places.push(window.find(id).bounds().center());
+        }
+        places.push(window.find(("step", 1_usize)).bounds().center());
+        for (number, at) in places.into_iter().enumerate() {
+            swipe(&[at], Modifiers::default(), window, cx);
+            if page
+                .update(cx, |page, _| std::mem::take(&mut page.log))
+                .contains(&"ground".into())
+            {
+                leaks.push((number, at));
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
+        swipe(
+            &[point(px(400.), px(380.))],
+            Modifiers::default(),
+            window,
+            cx,
+        );
+        assert_eq!(page.read(cx).log, ["ground"]);
     })
     .unwrap();
 }

@@ -8,14 +8,18 @@ use crate::{Glyph, MenuHandle, Selection, control, menu, scroll};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ContentMask, Div, FontWeight, Hsla,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
     ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas, div,
-    fill, point, px, size as area, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas,
+    deferred, div, fill, point, px, size as area, uniform_list,
 };
 use std::cell::Cell as Shared;
 use std::rc::Rc;
+
+mod press;
+
+use press::{Follow, Goes, How, Presses};
 
 const HEADER: f32 = 28.;
 const ROW: f32 = 24.;
@@ -42,6 +46,9 @@ const RULE: f32 = 6.;
 const OUTLINE: f32 = 2.;
 /// The room that a column takes which has no width.
 const LEAST: f32 = 60.;
+/// Before and after the line between two columns, where a press takes it.
+const BEFORE_EDGE: f32 = 4.;
+const AFTER_EDGE: f32 = 1.;
 /// A column has at least the room for the mark of its order.
 const NARROW: f32 = 36.;
 
@@ -101,15 +108,41 @@ impl Column {
         self
     }
 
-    /// An element as wide as the column.
-    fn room(&self, at: usize) -> Div {
+    /// Beside what is in a cell that begins with the column of that number.
+    fn beside(at: usize) -> f32 {
+        if at == 0 { LEFT } else { LEFT_NEXT }
+    }
+
+    /// Whether a cell of these columns is a number. One over more of them is a
+    /// text.
+    fn are_numbers(columns: &[Self]) -> bool {
+        matches!(columns, [one] if one.is_number)
+    }
+
+    /// An element as wide as these columns, of which the first has that number.
+    fn room(columns: &[Self], at: usize) -> Div {
         let room = div().h_full().flex().items_center();
-        let left = if at == 0 { LEFT } else { LEFT_NEXT };
-        let room = room.pl(px(left)).pr(px(RIGHT));
-        let room = room.when(self.is_number, |it| it.justify_end());
-        match self.width {
-            Some(width) => room.flex_none().w(px(width)),
-            None => room.flex_1().min_w(px(LEAST)),
+        let room = room.pl(px(Self::beside(at))).pr(px(RIGHT));
+        let is_number = Self::are_numbers(columns);
+        let room = room.when(is_number, |it| it.justify_end());
+        let fixed: f32 = columns.iter().filter_map(|it| it.width).sum();
+        let least: f32 = columns.iter().map(Self::least).sum();
+        // As the columns do, it begins with the room beside its contents, and
+        // takes as many parts of what is left as there are columns without a
+        // width.
+        let free = (at..).zip(columns).filter(|it| it.1.width.is_none());
+        let beside: Vec<_> = free.map(|it| Self::beside(it.0) + RIGHT).collect();
+        match beside.len() {
+            0 => room.flex_none().w(px(fixed)),
+            1 if columns.len() == 1 => room.flex_1().min_w(px(least)),
+            parts => {
+                let mut room = room
+                    .flex_basis(px(fixed + beside.iter().sum::<f32>()))
+                    .min_w(px(least));
+                room.style().flex_grow = Some(parts as f32);
+                room.style().flex_shrink = Some(1.);
+                room
+            }
         }
     }
 
@@ -128,6 +161,7 @@ pub struct Cell {
     color: Option<Hsla>,
     is_quiet: bool,
     cuts_middle: bool,
+    spans: usize,
     children: Vec<AnyElement>,
 }
 
@@ -141,6 +175,7 @@ impl Cell {
             color: None,
             is_quiet: false,
             cuts_middle: false,
+            spans: 1,
             children: Vec::new(),
         }
     }
@@ -193,6 +228,13 @@ impl Cell {
         self.cuts_middle = true;
         self
     }
+
+    /// Takes the room of so many columns, for a text that is longer than others.
+    /// The next cell is that of the column after them.
+    pub fn spans(mut self, columns: usize) -> Self {
+        self.spans = columns.max(1);
+        self
+    }
 }
 
 impl ParentElement for Cell {
@@ -207,11 +249,14 @@ impl<T: Into<SharedString>> From<T> for Cell {
     }
 }
 
-/// A row, and the chosen ones when it was pressed.
-type Waits = Rc<Shared<Option<(usize, Rc<Selection>)>>>;
+/// A row that was pressed, what was chosen then, and what a release chooses.
+type Waits = Rc<Shared<Option<(usize, Rc<Selection>, Selection)>>>;
 type Rows = Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<Cell>>;
 type Sort = Rc<dyn Fn((usize, Order), &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(Selection, &mut Window, &mut App)>;
+type Movable = Rc<dyn Fn(usize) -> bool>;
+type Move = Rc<dyn Fn((Selection, usize), &mut Window, &mut App)>;
+type Resize = Rc<dyn Fn((usize, f32), &mut Window, &mut App)>;
 type Open = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type Entries = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) -> Vec<menu::Entry>>;
 
@@ -221,6 +266,13 @@ type Entries = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) -> Vec<menu::Entr
 ///
 /// As every control it keeps nothing: the app sorts the rows, and holds by what
 /// and which row is chosen.
+///
+/// A press beside the rows chooses none, but one outside of the table changes
+/// nothing, as on macOS: a button there may be for the chosen rows. An app that
+/// wants it otherwise gives the ground of its window an `on_mouse_down` that
+/// chooses none unless `Window::default_prevented`, which is so after a press
+/// that a control took. A press on a table whose rows can be chosen does not come
+/// that far.
 #[derive(IntoElement)]
 pub struct Table {
     id: SharedString,
@@ -233,12 +285,17 @@ pub struct Table {
     /// Whether more than one row can be chosen.
     takes_many: bool,
     is_striped: bool,
+    is_ruled: bool,
+    drag_selects: bool,
     row: f32,
     total: Option<Vec<Cell>>,
     empty: Option<SharedString>,
     sort: Option<Sort>,
     select: Option<Select>,
     open: Option<Open>,
+    movable: Option<Movable>,
+    moves: Option<Move>,
+    resize: Option<Resize>,
     menu: Option<(MenuHandle, Entries)>,
     scroll: Option<UniformListScrollHandle>,
 }
@@ -260,12 +317,17 @@ impl Table {
             selected: Selection::default(),
             takes_many: false,
             is_striped: false,
+            is_ruled: false,
+            drag_selects: false,
             row: ROW,
             total: None,
             empty: None,
             sort: None,
             select: None,
             open: None,
+            movable: None,
+            moves: None,
+            resize: None,
             menu: None,
             scroll: None,
         }
@@ -337,6 +399,75 @@ impl Table {
         self
     }
 
+    /// Lets the user choose rows by a rectangle, from a press on a row or below
+    /// the last one. It is for a table with [`Self::on_select_rows`]. From a row,
+    /// the choice goes on with ⇧, and with ⌘ (Ctrl on other systems) the rectangle
+    /// turns what it touches. A press below the rows chooses none first, as it
+    /// always does. Beyond an end the rows scroll.
+    ///
+    /// Something in a cell with an `on_drag` of the app is dragged instead, and
+    /// so is a row that [`Self::on_move`] lets go.
+    pub fn drag_selects(mut self) -> Self {
+        self.drag_selects = true;
+        self
+    }
+
+    /// Lets the user drag rows to another place: the chosen ones by one of them,
+    /// or a row that is not chosen. The app gets them, and the row before which
+    /// they go, which is the number of all rows for the end. Both are places from
+    /// before the move. If the number of rows changes meanwhile, nothing moves. The
+    /// table cannot see that others came in their places, so an app keeps the
+    /// order while the user drags, or looks whether each may still move.
+    ///
+    /// ```
+    /// use gpui_lamina::Selection;
+    ///
+    /// fn moved<T: Clone>(all: &mut Vec<T>, rows: &Selection, before: usize) -> Selection {
+    ///     let lifted: Vec<T> = rows.iter().map(|row| all[row].clone()).collect();
+    ///     let to = before - rows.iter().filter(|row| *row < before).count();
+    ///     let mut row = 0..;
+    ///     all.retain(|_| !rows.contains(row.next().unwrap()));
+    ///     let count = lifted.len();
+    ///     all.splice(to..to, lifted);
+    ///     (to..to + count).collect()
+    /// }
+    ///
+    /// let mut all = vec!["a", "b", "c", "d"];
+    /// let chosen = moved(&mut all, &[0, 2].into_iter().collect(), 4);
+    /// assert_eq!(all, ["b", "d", "a", "c"]);
+    /// assert_eq!(chosen.iter().collect::<Vec<_>>(), [2, 3]);
+    /// ```
+    ///
+    /// As on macOS a press chooses such a row when it is released, and not
+    /// before.
+    pub fn on_move(
+        mut self,
+        moves: impl Fn((Selection, usize), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.moves = Some(Rc::new(moves));
+        self
+    }
+
+    /// Which rows [`Self::on_move`] is for, for example those that wait. The
+    /// others stay, and none goes between two of them.
+    pub fn movable(mut self, movable: impl Fn(usize) -> bool + 'static) -> Self {
+        self.movable = Some(Rc::new(movable));
+        self
+    }
+
+    /// Lets the user drag the line between two titles. The app gets a column and
+    /// the next [`Column::width`] of it. The column without a width takes what
+    /// the other gives; if it is before the line, that is the column after it. More
+    /// than one column without a width share it, and then the line does not stay
+    /// under the pointer.
+    pub fn on_resize(
+        mut self,
+        resize: impl Fn((usize, f32), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.resize = Some(Rc::new(resize));
+        self
+    }
+
     /// Gets a row that is clicked twice.
     pub fn on_open(mut self, open: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.open = Some(Rc::new(open));
@@ -361,6 +492,12 @@ impl Table {
     /// Gives every other row a ground, also below the last one.
     pub fn striped(mut self) -> Self {
         self.is_striped = true;
+        self
+    }
+
+    /// Draws a line between each two rows of which none is chosen.
+    pub fn ruled(mut self) -> Self {
+        self.is_ruled = true;
         self
     }
 
@@ -430,12 +567,14 @@ impl Inks {
 fn line(columns: &[Column], cells: Vec<Cell>, inks: Inks, window: &Window) -> Vec<AnyElement> {
     let mut cells = cells.into_iter();
     let mut all = Vec::with_capacity(columns.len());
-    for (at, column) in columns.iter().enumerate() {
+    let mut at = 0;
+    while let Some(rest) = columns.get(at..).filter(|it| !it.is_empty()) {
         let cell = cells.next().unwrap_or_else(|| Cell::new(""));
+        let spanned = &rest[..cell.spans.min(rest.len())];
         let own = |color: Option<Hsla>| color.filter(|_| inks.own);
         let ink = if cell.is_quiet { inks.quiet } else { inks.text };
-        let room = column.room(at);
-        let room = match column.is_number {
+        let room = Column::room(spanned, at);
+        let room = match Column::are_numbers(spanned) {
             true => room.font_features(control::digits()),
             false => room,
         };
@@ -468,6 +607,7 @@ fn line(columns: &[Column], cells: Vec<Cell>, inks: Inks, window: &Window) -> Ve
                 .children(cell.children)
                 .into_any_element(),
         );
+        at += spanned.len();
     }
     all
 }
@@ -493,7 +633,7 @@ fn pressed(
 }
 
 /// Paints the grounds of every other row, except where a chosen one has its own.
-/// `count` rows and the empty room below have them.
+/// The empty room below the rows has them, too.
 fn paint_stripes(
     bounds: Bounds<Pixels>,
     offset: Pixels,
@@ -502,8 +642,6 @@ fn paint_stripes(
     color: Hsla,
     window: &mut Window,
 ) {
-    // The rows are as high as whole pixels of the screen.
-    let row = f32::from(window.pixel_snap(px(row)));
     let first = ((-f32::from(offset) - ABOVE) / row).floor().max(0.) as usize;
     let seen = (f32::from(bounds.size.height) / row).ceil() as usize + 2;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -541,7 +679,51 @@ fn page(key: &str) -> Option<f32> {
 }
 
 impl Table {
-    fn header(&self, cx: &App) -> Div {
+    /// The column that the line after that one is for, and whether it becomes
+    /// wider to the left. The line goes with the pointer in both cases.
+    fn sized_by(columns: &[Column], edge: usize) -> Option<(usize, bool)> {
+        let free = columns.iter().position(|it| it.width.is_none());
+        let has_width = |at: usize| columns.get(at).is_some_and(|it| it.width.is_some());
+        match free {
+            Some(free) if free <= edge => has_width(edge + 1).then_some((edge + 1, true)),
+            _ => Some((edge, false)),
+        }
+    }
+
+    /// Where a press takes the line after a column.
+    fn edge(&self, edge: usize, presses: &Rc<Presses>) -> Option<Div> {
+        self.resize.as_ref()?;
+        let (column, is_turned) = Self::sized_by(&self.columns, edge)?;
+        let (columns, presses) = (self.columns.clone(), presses.clone());
+        let handle = div().absolute().top_0().bottom_0().occlude();
+        let handle = handle.cursor(CursorStyle::ResizeColumn);
+        Some(
+            handle.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                let Some(width) = columns[column].width else {
+                    return;
+                };
+                // It takes no more than the columns without a width can give.
+                let all = f32::from(presses.body.get().size.width) - 2. * INSET;
+                let least: f32 = columns.iter().map(Column::least).sum();
+                let most = match columns.iter().any(|it| it.width.is_none()) {
+                    true => width + (all - least).max(0.),
+                    false => f32::MAX,
+                };
+                let goes = Goes::Size {
+                    column,
+                    width,
+                    most,
+                    is_turned,
+                };
+                presses.begin(event.position, goes, None);
+                window.refresh();
+            }),
+        )
+    }
+
+    fn header(&self, presses: &Rc<Presses>, cx: &App) -> Div {
         let p = palette(cx);
         let rule = p.overlay(0.104, 0.195);
         let count = self.columns.len();
@@ -569,8 +751,7 @@ impl Table {
             let next = column.sorts.map(|first| order.map_or(first, Order::turned));
             // The mark takes the room of the numbers of a column.
             let room = if column.is_number { 24. } else { 22. };
-            let title = column
-                .room(at)
+            let title = Column::room(std::slice::from_ref(column), at)
                 .pt(px(1.))
                 .id((self.id.clone(), at))
                 .test_support()
@@ -581,10 +762,15 @@ impl Table {
                 .relative()
                 // Not over the line below.
                 .h(px(HEADER - 1.))
-                .when(order.is_some(), |it| {
-                    it.pr(px(room)).font_weight(FontWeight::BOLD)
-                })
-                .child(div().min_w_0().truncate().child(column.title.clone()))
+                .when(order.is_some(), |it| it.font_weight(FontWeight::BOLD))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        // The column keeps its width.
+                        .when(order.is_some(), |it| it.mr(px(room - RIGHT)))
+                        .child(column.title.clone()),
+                )
                 .children(order.map(|order| {
                     let mark = div().absolute().right(px(MARK)).top(px(12.));
                     let color = p.overlay(0.498, 0.638);
@@ -600,7 +786,16 @@ impl Table {
                         style.font_weight(FontWeight::BOLD)
                     })
                     .on_click(move |_, window, cx| sort((at, next), window, cx))
-                });
+                })
+                .children(
+                    self.edge(at, presses)
+                        .map(|it| it.right_0().w(px(BEFORE_EDGE))),
+                )
+                .children(
+                    at.checked_sub(1)
+                        .and_then(|before| self.edge(before, presses))
+                        .map(|it| it.left_0().w(px(AFTER_EDGE))),
+                );
             header = header.child(title);
         }
         header
@@ -650,17 +845,72 @@ impl RenderOnce for Table {
         if had_keys && !has_keys {
             window.on_next_frame(|window, _| window.refresh());
         }
-        let is_held = around::is_active(window) && (has_keys || had_keys);
-        let header = self.header(cx);
+        let key = SharedString::from(format!("{}-pressed", self.id));
+        let presses = window.use_keyed_state(key, cx, |_, _| Rc::new(Presses::default()));
+        let presses = presses.read(cx).clone();
+        let is_gone = presses.check(self.count, self.columns.len());
+        // The press on a row that waits for its release.
+        let key = SharedString::from(format!("{}-waits", self.id));
+        let waits = window.use_keyed_state(key, cx, |_, _| Waits::default());
+        let waits = waits.read(cx).clone();
+        if is_gone {
+            waits.take();
+        }
+        let follow = Rc::new(Follow {
+            presses: presses.clone(),
+            scroll: scroll.0.borrow().base_handle.clone(),
+            // The rows are as high as whole pixels of the screen.
+            row: f32::from(window.pixel_snap(px(self.row))),
+            count: self.count,
+            select: self.select.clone(),
+            movable: self.movable.clone(),
+            moves: self.moves.clone(),
+            resize: self.resize.clone(),
+            begins: {
+                let waits = waits.clone();
+                Rc::new(move || drop(waits.take()))
+            },
+        });
+        // While rows would come to the table, the line has the colour alone.
+        let is_target = follow.place().is_some();
+        let is_held = around::is_active(window) && (has_keys || had_keys) && !is_target;
+        let header = self.header(&presses, cx);
         let total = self.total.take();
         let total = total.map(|cells| Self::sums(&self.columns, cells, window, cx));
         let (columns, rows) = (self.columns.clone(), self.rows);
         let selected = Rc::new(self.selected.within(self.count));
         let (count, height, takes_many) = (self.count, self.row, self.takes_many);
-        // The press on one of more chosen rows that waits for its release.
-        let key = SharedString::from(format!("{}-waits", self.id));
-        let waits = window.use_keyed_state(key, cx, |_, _| Waits::default());
-        let waits = waits.read(cx).clone();
+        let is_ruled = self.is_ruled;
+        let lifted = presses.lifted().map(|lifted| {
+            let seen = (f32::from(presses.body.get().size.height) / height) as usize + 1;
+            let is_native = around::Around::now().is_native;
+            let mut all = div().absolute().left(lifted.origin.x).top(lifted.origin.y);
+            all = all.w(presses.body.get().size.width - px(2. * INSET)).h_0();
+            for at in lifted
+                .rows
+                .iter()
+                .filter(|it| it.abs_diff(lifted.row) <= seen)
+            {
+                let cells = line(
+                    &columns,
+                    rows(at, window, cx),
+                    Inks::new(false, false, &p),
+                    window,
+                );
+                let top = (at as f32 - lifted.row as f32) * follow.row;
+                let row = div().id(at).absolute().left_0().top(px(top)).w_full();
+                all = all.child(row.h(px(height)).flex().children(cells));
+            }
+            // Also over a sheet that the table is in.
+            let layer = deferred(all.id("lifted")).with_priority(2);
+            if is_native {
+                layer.beyond_window()
+            } else {
+                layer
+            }
+        });
+        let drag_selects = self.drag_selects && takes_many && self.select.is_some();
+        let (movable, has_moves) = (self.movable.clone(), self.moves.is_some());
         let opens = self.menu.map(|(menu, entries)| {
             Rc::new(
                 move |row: Option<usize>,
@@ -686,6 +936,7 @@ impl RenderOnce for Table {
         });
         let (id, select, held) = (self.id.clone(), self.select.clone(), focus.clone());
         let (open, opens_at, chosen) = (self.open, opens.clone(), selected.clone());
+        let follows = follow.clone();
         let mut list = uniform_list(
             SharedString::from(format!("{}-rows", self.id)),
             count,
@@ -703,9 +954,15 @@ impl RenderOnce for Table {
                         it.when(!joins_last, |it| it.rounded_t(px(RADIUS)))
                             .when(!joins_next, |it| it.rounded_b(px(RADIUS)))
                     };
-                    let rule = joins_next.then(|| {
+                    let next_is_chosen = chosen.contains(at + 1);
+                    let has_rule = is_ruled && at + 1 < count && !is_selected && !next_is_chosen;
+                    let rule = match joins_next {
+                        true => Some(p.row_rule(is_held)),
+                        false => has_rule.then(|| p.overlay(0.084, 0.117)),
+                    };
+                    let rule = rule.map(|color| {
                         let rule = div().absolute().bottom_0().left(px(RULE)).right(px(RULE));
-                        rule.h(px(1.)).bg(p.row_rule(is_held))
+                        rule.h(px(1.)).bg(color)
                     });
                     let is_about = outlined
                         .is_some_and(|row| row == at || is_selected && chosen.contains(row));
@@ -735,10 +992,11 @@ impl RenderOnce for Table {
                                 opens(Some(at), event, window, cx);
                             })
                         })
-                        .when(select.is_some() || open.is_some(), |it| {
+                        .when(select.is_some() || open.is_some() || has_moves, |it| {
                             let (focus, chosen) = (held.clone(), chosen.clone());
                             let (select, open) = (select.clone(), open.clone());
-                            let waits = waits.clone();
+                            let (waits, follow) = (waits.clone(), follows.clone());
+                            let movable = movable.clone();
                             it.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 // The table would choose none.
                                 cx.stop_propagation();
@@ -751,15 +1009,47 @@ impl RenderOnce for Table {
                                 // places by then.
                                 let opens = event.click_count == 2 && !event.modifiers.modified();
                                 let open = open.as_ref().filter(|_| opens);
+                                let can_move = |row: usize| {
+                                    has_moves && movable.as_ref().is_none_or(|it| it(row))
+                                };
+                                let moves = can_move(at);
+                                let next = pressed(&chosen, at, takes_many, event, cx);
+                                let waiting = next.is_none() || moves;
+                                let next = next.unwrap_or_else(|| Selection::row(at));
                                 if let Some(select) = &select {
                                     window.focus(&focus, cx);
-                                    match pressed(&chosen, at, takes_many, event, cx) {
-                                        Some(next) => select(next, window, cx),
-                                        None if open.is_some() => {
-                                            select(Selection::row(at), window, cx);
-                                        }
-                                        None => waits.set(Some((at, chosen.clone()))),
+                                    match waiting && open.is_none() {
+                                        true => waits.set(Some((at, chosen.clone(), next.clone()))),
+                                        false => select(next.clone(), window, cx),
                                     }
+                                }
+                                let from = follow.within(event.position);
+                                if moves {
+                                    let rows = match chosen.contains(at) {
+                                        true => chosen.iter().filter(|it| can_move(*it)).collect(),
+                                        false => Selection::row(at),
+                                    };
+                                    let grab = from.y - px(ABOVE + at as f32 * follow.row);
+                                    let goes = Goes::Move {
+                                        rows,
+                                        row: at,
+                                        grab,
+                                    };
+                                    follow.presses.begin(event.position, goes, None);
+                                } else if drag_selects {
+                                    let how = match () {
+                                        () if event.modifiers.shift => How::Range,
+                                        () if event.modifiers.secondary(cx) => How::Turn,
+                                        () => How::Only,
+                                    };
+                                    let before = match how {
+                                        // Also what it goes on from.
+                                        How::Range => next.clone(),
+                                        _ => (*chosen).clone(),
+                                    };
+                                    let goes = Goes::Choose { from, how, before };
+                                    let sent = (!waiting).then_some(next);
+                                    follow.presses.begin(event.position, goes, sent);
                                 }
                                 if let Some(open) = open {
                                     open(at, window, cx);
@@ -770,18 +1060,16 @@ impl RenderOnce for Table {
                     let row = row.when_some(select.clone(), |it, select| {
                         it.on_click(move |event, window, cx| {
                             let waited = waits.take();
-                            let is_it = match event {
-                                ClickEvent::Mouse(_) => {
-                                    !cx.has_active_drag()
-                                        && waited.is_some_and(|(row, before)| {
-                                            row == at && before == chosen
-                                        })
-                                }
+                            let next = match event {
+                                ClickEvent::Mouse(_) if cx.has_active_drag() => None,
+                                ClickEvent::Mouse(_) => waited
+                                    .filter(|(row, before, _)| *row == at && *before == chosen)
+                                    .map(|it| it.2),
                                 // What a screen reader does is no press.
-                                _ => true,
+                                _ => Some(Selection::row(at)),
                             };
-                            if is_it {
-                                select(Selection::row(at), window, cx);
+                            if let Some(next) = next {
+                                select(next, window, cx);
                             }
                         })
                     });
@@ -817,27 +1105,54 @@ impl RenderOnce for Table {
                 .text_color(p.label2())
                 .child(text)
         });
-        let stripes = self.is_striped.then(|| {
-            let (base, color, chosen) = (base.clone(), p.stripe(), selected.clone());
+        // Below the rows, so that what is in them gets the pointer first.
+        let stripes = self.is_striped.then(|| p.stripe());
+        let ground = {
+            let (follow, chosen) = (follow.clone(), selected.clone());
+            let follows = self.moves.is_some() || self.resize.is_some() || drag_selects;
             let paint = move |bounds, (), window: &mut Window, _: &mut App| {
-                let offset = base.offset().y;
-                paint_stripes(bounds, offset, height, &chosen, color, window);
+                follow.presses.body.set(bounds);
+                let mask = window.content_mask().bounds;
+                follow.presses.seen.set(bounds.intersect(&mask));
+                if follows {
+                    follow.listen(window);
+                }
+                if let Some(color) = stripes {
+                    let offset = follow.scroll.offset().y;
+                    paint_stripes(bounds, offset, follow.row, &chosen, color, window);
+                }
             };
             canvas(|_, _, _| {}, paint).absolute().inset_0()
-        });
+        };
+        let over = {
+            let follow = follow.clone();
+            let paint = move |bounds, (), window: &mut Window, _: &mut App| {
+                follow.paint(bounds, &p, window);
+            };
+            canvas(|_, _, _| {}, paint).absolute().inset_0()
+        };
         let body = div()
             .relative()
             .flex_1()
             .min_h(px(0.))
-            .children(stripes)
+            .child(ground)
             .child(list)
-            .children(empty);
+            .children(empty)
+            .child(over)
+            .children(lifted);
         let body = body.when_some(self.select.clone(), |it, select| {
             let (focus, selected) = (focus.clone(), selected.clone());
-            it.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            it.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 window.focus(&focus, cx);
                 if !selected.is_empty() {
                     select(Selection::default(), window, cx);
+                }
+                if drag_selects {
+                    let from = follow.within(event.position);
+                    let none = Selection::default();
+                    let (how, before) = (How::Only, none.clone());
+                    let goes = Goes::Choose { from, how, before };
+                    follow.presses.begin(event.position, goes, Some(none));
                 }
                 cx.stop_propagation();
             })

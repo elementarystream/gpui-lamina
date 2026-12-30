@@ -1,9 +1,11 @@
-//! A list of files in a table: more than one can be chosen, a double click
-//! opens one, and the right button has a menu.
+//! A list of files in a table: more than one can be chosen, also by a rectangle,
+//! a double click opens one, and the right button has a menu. A click beside the
+//! table chooses none.
 
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, WindowBounds, WindowOptions, div, px, size as area,
+    App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions,
+    div, px, size as area,
 };
 use gpui_lamina::icons::Icons;
 use gpui_lamina::table::{Cell, Column, Order};
@@ -24,6 +26,8 @@ struct File {
 struct Example {
     files: Rc<Vec<File>>,
     sorted: (usize, Order),
+    /// The widths of the columns after the name.
+    widths: [f32; 2],
     chosen: Selection,
     menu: MenuHandle,
     said: SharedString,
@@ -102,8 +106,11 @@ impl Render for Example {
         let p = palette(cx);
         let columns = [
             Column::new("Name").sorts(Order::Up),
-            Column::new("Size").width(100.).numbers().sorts(Order::Down),
-            Column::new("State").width(190.),
+            Column::new("Size")
+                .width(self.widths[0])
+                .numbers()
+                .sorts(Order::Down),
+            Column::new("State").width(self.widths[1]),
         ];
         let files = self.files.clone();
         let entries = cx.processor(|this: &mut Self, row: Option<usize>, _, cx| {
@@ -135,12 +142,28 @@ impl Render for Example {
                 this.chosen = rows;
                 cx.notify();
             }))
+            .drag_selects()
+            .on_resize(cx.processor(|this: &mut Self, (at, width), _, cx| {
+                // The column of the names takes what is left.
+                this.widths[at - 1] = width;
+                cx.notify();
+            }))
             .on_open(cx.processor(|this: &mut Self, row: usize, _, cx| {
                 this.said = format!("Opens {}", this.files[row].name).into();
                 cx.notify();
             }))
             .menu(&self.menu, entries);
+        let clear = cx.processor(|this: &mut Self, (), window: &mut Window, cx| {
+            // A press on a control is none on the ground.
+            if !window.default_prevented() {
+                this.chosen = Selection::default();
+                cx.notify();
+            }
+        });
         div()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                clear((), window, cx);
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -177,6 +200,7 @@ fn open(cx: &mut App) {
             let mut example = Example {
                 files: Rc::new(files()),
                 sorted: (0, Order::Up),
+                widths: [100., 190.],
                 chosen: Selection::default(),
                 menu: MenuHandle::new(cx),
                 said: "".into(),

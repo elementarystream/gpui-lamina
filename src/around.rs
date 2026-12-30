@@ -15,8 +15,6 @@ pub(crate) struct Around {
     pub goes: bool,
     /// It lies on the accent colour, in a chosen row that has the keyboard.
     pub on_accent: bool,
-    /// It is in a row that takes the presses which no control in it takes.
-    pub in_row: bool,
 }
 
 thread_local! {
@@ -25,7 +23,6 @@ thread_local! {
             is_native: false,
             goes: false,
             on_accent: false,
-            in_row: false,
         })
     };
 }
@@ -39,7 +36,6 @@ impl Around {
     pub fn row(on_accent: bool) -> Self {
         Self {
             on_accent,
-            in_row: true,
             ..Self::now()
         }
     }
@@ -48,7 +44,6 @@ impl Around {
     pub fn no_row() -> Self {
         Self {
             on_accent: false,
-            in_row: false,
             ..Self::now()
         }
     }
@@ -71,13 +66,11 @@ pub(crate) fn is_active(window: &Window) -> bool {
     window.is_window_active() && !Around::now().goes
 }
 
-/// Keeps a press on a control from the row of a table that it is in. Those with
-/// a focus do that by themselves.
+/// Keeps a press on a control from the row of a table that it is in, and from
+/// what an app does with the ground of its window. Those with a focus do that by
+/// themselves.
 pub(crate) fn takes_press<E: InteractiveElement>(element: E) -> E {
-    match Around::now().in_row {
-        true => element.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
-        false => element,
-    }
+    element.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// An element that is drawn there.

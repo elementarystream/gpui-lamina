@@ -500,7 +500,6 @@ fn over_window(
         is_native: true,
         goes,
         on_accent: false,
-        in_row: false,
     };
     let sheet = Within(around, sheet.into_any_element());
     let layer = Layer {
