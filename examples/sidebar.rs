@@ -31,6 +31,8 @@ struct Example {
     process: Option<usize>,
 }
 
+/// Of the sidebar.
+const WIDTH: f32 = 296.;
 const SPANS: [&str; 3] = ["1 min", "5 min", "30 min"];
 
 const ROWS: [(&str, &str, &str, &str, u32); 7] = [
@@ -272,6 +274,7 @@ impl Render for Example {
         };
         let split = Split::new("split", header, sidebar, content)
             .width(self.width)
+            .usual_width(WIDTH)
             .on_resize(cx.processor(|this: &mut Self, width, _, cx| {
                 this.width = width;
                 cx.notify();
@@ -306,7 +309,7 @@ fn open(cx: &mut App) {
             .detach();
             Example {
                 chosen: 1,
-                width: 296.,
+                width: WIDTH,
                 is_shut: false,
                 span: 1,
                 back: 0,

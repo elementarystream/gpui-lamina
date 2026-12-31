@@ -62,6 +62,8 @@ pub struct Split {
     limits: (f32, f32),
     shut: bool,
     line: Option<bool>,
+    usual: Option<f32>,
+    keys: Option<SharedString>,
     resize: Option<Resize>,
     toggle: Option<Toggle>,
 }
@@ -85,6 +87,8 @@ impl Split {
             limits: LIMITS,
             shut: false,
             line: None,
+            usual: None,
+            keys: None,
             resize: None,
             toggle: None,
         }
@@ -106,6 +110,13 @@ impl Split {
     /// Lets the user drag the edge, and gets the new width.
     pub fn on_resize(mut self, resize: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.resize = Some(Rc::new(resize));
+        self
+    }
+
+    /// The width that a double click on the edge gives back, through
+    /// [`Self::on_resize`].
+    pub fn usual_width(mut self, width: f32) -> Self {
+        self.usual = Some(or(width, WIDTH));
         self
     }
 
@@ -133,6 +144,13 @@ impl Split {
     /// shut. A drag far beyond the least width does the same.
     pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.toggle = Some(Rc::new(toggle));
+        self
+    }
+
+    /// The keys that do the same as the button, as its tooltip shows them after
+    /// the name: "⌃⌘S". The app binds them.
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
         self
     }
 }
@@ -308,6 +326,7 @@ struct Shown {
 impl Split {
     fn native(&self, pane: Pane, header: Header, window: &mut Window, cx: &mut App) -> Shown {
         let (act, says) = self.turn(cx).unzip();
+        let tip = says.map(|it| self.tip(it));
         let wanted = Wanted {
             width: self.width,
             least: self.limits.0.min(self.width),
@@ -341,7 +360,7 @@ impl Split {
         Shown {
             place,
             has_sidebar: !self.shut || is_moving,
-            header: header.starting(Start::Beside(pane, says)),
+            header: header.starting(Start::Beside(pane, tip)),
             is_panel: true,
             is_clear,
         }
@@ -361,7 +380,8 @@ impl Split {
         let content = (self.width * open).round();
         // Before all that the app has there.
         if let Some((act, says)) = self.turn(cx) {
-            let mut button = HeaderButton::new(BUTTON, Icon::PanelLeft, says);
+            let button = HeaderButton::new(BUTTON, Icon::PanelLeft, says.clone());
+            let mut button = button.tip(self.tip(says));
             button.opens = Opens {
                 click: Some(act),
                 shown: Some(!self.shut),
@@ -379,6 +399,13 @@ impl Split {
             header,
             is_panel: false,
             is_clear: false,
+        }
+    }
+
+    fn tip(&self, says: SharedString) -> SharedString {
+        match &self.keys {
+            Some(keys) => format!("{says} ({keys})").into(),
+            None => says,
         }
     }
 
@@ -499,6 +526,17 @@ impl RenderOnce for Split {
                 .on_mouse_down(MouseButton::Left, move |event, _, _| {
                     held.set(f32::from(event.position.x) - place.content);
                 })
+                .when_some(
+                    self.usual.zip(self.resize.clone()),
+                    |it, (usual, resize)| {
+                        let (least, most) = self.limits;
+                        it.on_click(move |event, window, cx| {
+                            if event.click_count() == 2 {
+                                resize(usual.clamp(least, most), window, cx);
+                            }
+                        })
+                    },
+                )
         });
         // In the order of the Tab key. The button comes first.
         let body = div()

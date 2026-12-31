@@ -812,6 +812,8 @@ impl Render for Divided {
             split
                 .width(self.width)
                 .limits(150., 300.)
+                .usual_width(220.)
+                .keys("Ctrl+B")
                 .shut(self.is_shut)
                 .on_resize(cx.processor(|this: &mut Self, width, _, cx| {
                     this.width = width;
@@ -823,6 +825,26 @@ impl Render for Divided {
                 })),
         )
     }
+}
+
+/// The second press of two at one place.
+fn double_click(id: &'static str, window: &mut Window, cx: &mut App) {
+    let position = window.find(id).bounds().center();
+    let (button, click_count) = (MouseButton::Left, 2);
+    let press = MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    let end = MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseUp(end), cx);
 }
 
 /// Drags from one place to others, and lets go there.
@@ -893,6 +915,15 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         drag(202., &[230., 262.], window, cx);
         assert_eq!((page.read(cx).width, left(window)), (260., px(260.)));
         drag(260., &[400., 600.], window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        // A double click gives it its usual width back, and one click nothing.
+        window.click("split-edge", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        double_click("split-edge", window, cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).width, 220.);
+        drag(220., &[250., 300.], window, cx);
         assert_eq!(page.read(cx).width, 300.);
         // One drag can shut it and open it again.
         drag(300., &[200., 60.], window, cx);
