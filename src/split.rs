@@ -7,7 +7,7 @@
 //! [`crate::header::is_native`] says that the system draws the header, it draws
 //! the sidebar, too.
 
-use crate::control::{Corner, in_corners, window_area};
+use crate::control::window_area;
 use crate::header::{Act, HEIGHT, Header, HeaderButton, Opens, Start, buttons, is_native};
 use crate::platform::split::Pane;
 use crate::text::Found;
@@ -485,16 +485,10 @@ impl RenderOnce for Split {
                 });
                 let top = div().relative().flex_none().bg(p.bg);
                 let top = top.child(shown.header).children(line);
-                (Some(in_corners(top, Corner::Top, window, cx)), main)
+                (Some(top), main)
             }
         };
         let main = main.when(!shown.is_clear, |it| it.bg(p.bg)).child(content);
-        let main = in_corners(main, Corner::BottomRight, window, cx);
-        // Without the sidebar the contents are in that corner, too.
-        let main = match place.content > 0. {
-            true => main,
-            false => in_corners(main, Corner::BottomLeft, window, cx),
-        };
         let sidebar = shown.has_sidebar.then(|| {
             let gap = if shown.is_panel { PANEL_GAP } else { 0. };
             let above = if shown.is_panel { HEIGHT - gap } else { ABOVE };
@@ -512,10 +506,7 @@ impl RenderOnce for Split {
                 .child(div().flex_1().min_h(px(0.)).child(self.sidebar));
             match shown.is_panel {
                 true => bar.rounded(px(PANEL_RADIUS)),
-                false => {
-                    let bar = bar.border_r_1().border_color(p.separator);
-                    in_corners(bar, Corner::BottomLeft, window, cx)
-                }
+                false => bar.border_r_1().border_color(p.separator),
             }
         });
         let edge = (self.resize.is_some() && shown.has_sidebar).then(|| {

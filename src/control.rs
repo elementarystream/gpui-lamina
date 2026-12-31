@@ -200,35 +200,20 @@ pub fn window_area(window: &Window) -> Bounds<Pixels> {
     )
 }
 
-/// Which corners of the window an element lies in.
-#[derive(Clone, Copy)]
-pub(crate) enum Corner {
-    Top,
-    BottomLeft,
-    BottomRight,
-    All,
-}
-
-/// Gives an element with a ground the round corners that the toolkit draws a
-/// window with on Linux, since it clips nothing there.
-pub(crate) fn in_corners(it: Div, corner: Corner, window: &Window, cx: &App) -> Div {
+/// Gives an element that covers the window the round corners that the toolkit
+/// draws one with on Linux. That clips what is in the window, but not what a
+/// `deferred` draws over it.
+pub(crate) fn in_corners(it: Div, window: &Window, cx: &App) -> Div {
     let round = window_corner_radii(window, cx);
-    let (top, left, right) = match corner {
-        Corner::Top => (true, false, false),
-        Corner::BottomLeft => (false, true, false),
-        Corner::BottomRight => (false, false, true),
-        Corner::All => (true, true, true),
-    };
-    it.when(top, |it| {
-        it.rounded_tl(round.top_left).rounded_tr(round.top_right)
-    })
-    .when(left, |it| it.rounded_bl(round.bottom_left))
-    .when(right, |it| it.rounded_br(round.bottom_right))
+    it.rounded_tl(round.top_left)
+        .rounded_tr(round.top_right)
+        .rounded_bl(round.bottom_left)
+        .rounded_br(round.bottom_right)
 }
 
 /// Lets a press on what is at the top of a window move that, and the rest that
 /// a title bar does. The system does so only with its own one.
-pub(crate) fn window_drag(row: Div) -> Div {
+pub(crate) fn window_drag(row: Div, window: &mut Window, cx: &mut App) -> Div {
     if cfg!(target_os = "windows") {
         // It is one for the system, but for what is over it.
         let row = row.window_control_area(WindowControlArea::Drag);
@@ -242,7 +227,9 @@ pub(crate) fn window_drag(row: Div) -> Div {
         });
         return row;
     }
-    let held = Rc::new(Cell::new(false));
+    // The window may be drawn again between the press and the first move.
+    let held = window.use_keyed_state("window-drag", cx, |_, _| Rc::new(Cell::new(false)));
+    let held = held.read(cx).clone();
     let moved = held.clone();
     row.on_mouse_down(MouseButton::Left, move |event, window, cx| {
         GlobalState::suppress_text_selection(cx);

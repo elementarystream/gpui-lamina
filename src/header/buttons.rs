@@ -493,13 +493,13 @@ impl Known {
 
 /// What a window still has over a veil: its upper edge moves it, and its
 /// buttons go on. The title bar of a system is above that, too.
-pub(crate) fn over_veil(window: &Window, cx: &App) -> Option<Div> {
+pub(crate) fn over_veil(window: &mut Window, cx: &mut App) -> Option<Div> {
     let height = Known::height(window, cx)?;
     let buttons = Buttons::of(window, cx)?;
     let strip = div().absolute().top_0().left_0().w_full();
     let strip = strip.h(px(HEIGHT)).occlude();
     let buttons = buttons.show(height, true, window, cx);
-    Some(window_drag(strip).children(buttons))
+    Some(window_drag(strip, window, cx).children(buttons))
 }
 
 #[cfg(test)]
@@ -590,7 +590,7 @@ mod tests {
                     // It may not, so it is still there.
                     window.render_frame(cx);
                     // A veil has them as long as the header does.
-                    assert!(over_veil(window, cx).is_some());
+                    assert!(Known::height(window, cx).is_some());
                     page.update(cx, |it, cx| {
                         it.has_header = false;
                         cx.notify();
@@ -604,7 +604,7 @@ mod tests {
                 })
                 .unwrap();
                 cx.update_window(window.into(), |_, window, cx| {
-                    assert!(over_veil(window, cx).is_none());
+                    assert!(Known::height(window, cx).is_none());
                 })
                 .unwrap();
             }

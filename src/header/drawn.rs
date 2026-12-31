@@ -344,7 +344,11 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
         None => bar,
     };
     let bar = bar.child(marks.shadows_below(&p));
-    if moves { window_drag(bar) } else { bar }
+    if moves {
+        window_drag(bar, window, cx)
+    } else {
+        bar
+    }
 }
 
 /// Whether the header moves the window: where it is in place of a title bar.
@@ -748,7 +752,11 @@ pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut Ap
         Some(it) => bar.children(it.draw(buttons::OVER_TABS, window, cx)),
         None => bar,
     };
-    if moves { window_drag(bar) } else { bar }
+    if moves {
+        window_drag(bar, window, cx)
+    } else {
+        bar
+    }
 }
 
 fn tab(
