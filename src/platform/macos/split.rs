@@ -196,6 +196,8 @@ struct Inner {
     to: Cell<f32>,
     /// Where the contents begin, if that is not where the app wants them.
     off: Cell<Option<f32>>,
+    /// Whether the panel threw a shadow when the window was last drawn.
+    has_shadow: Cell<bool>,
 }
 
 /// The sidebar of one window.
@@ -218,6 +220,7 @@ impl Pane {
             from: Cell::default(),
             to: Cell::default(),
             off: Cell::default(),
+            has_shadow: Cell::default(),
         });
         PANES.with_borrow_mut(|all| {
             all.retain(|it| it.strong_count() > 0);
@@ -266,6 +269,19 @@ impl Pane {
         self.0.built.borrow().is_some()
     }
 
+    /// Whether the panel throws a shadow, as it does in the main window.
+    pub fn has_shadow(&self) -> bool {
+        let inner = &self.0;
+        let is_main = inner.is_main();
+        inner.has_shadow.set(is_main);
+        // The window gets the keyboard first, and is drawn then.
+        let is_key = inner.view.window().is_some_and(|it| it.isKeyWindow());
+        if is_key != is_main {
+            inner.sync_later();
+        }
+        is_main
+    }
+
     /// Whether the sidebar is on its way.
     pub fn moves(&self) -> bool {
         let built = self.0.built.borrow();
@@ -283,6 +299,10 @@ impl Pane {
 }
 
 impl Inner {
+    fn is_main(&self) -> bool {
+        self.view.window().is_some_and(|it| it.isMainWindow())
+    }
+
     fn sync_later(self: &Rc<Self>) {
         if self.is_waiting.replace(true) {
             return;
@@ -382,7 +402,7 @@ impl Inner {
             return;
         };
         built.dress(wanted.ground);
-        let mut is_changed = false;
+        let mut is_changed = self.has_shadow.get() != self.is_main();
         if built.item.isCollapsed() != wanted.shut {
             is_changed = true;
             if wanted.still {

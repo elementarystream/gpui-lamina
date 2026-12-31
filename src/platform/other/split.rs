@@ -21,6 +21,10 @@ impl Pane {
         match *self {}
     }
 
+    pub fn has_shadow(&self) -> bool {
+        match *self {}
+    }
+
     pub fn is_ready(&self) -> bool {
         match *self {}
     }

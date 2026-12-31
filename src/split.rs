@@ -17,7 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
     Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, black,
+    div, linear_color_stop, linear_gradient, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -65,6 +66,7 @@ pub struct Split {
     width: f32,
     limits: (f32, f32),
     shut: bool,
+    line: bool,
     resize: Option<Resize>,
     toggle: Option<Toggle>,
 }
@@ -86,6 +88,7 @@ impl Split {
             width: WIDTH,
             limits: LIMITS,
             shut: false,
+            line: true,
             resize: None,
             toggle: None,
         }
@@ -113,6 +116,14 @@ impl Split {
     /// Whether the sidebar is away. It goes and comes with a motion.
     pub fn shut(mut self, shut: bool) -> Self {
         self.shut = shut;
+        self
+    }
+
+    /// Whether there is a line between the header and the contents, as there is
+    /// if the app does not say it. Contents that bring an edge of their own can
+    /// do without.
+    pub fn line(mut self, line: bool) -> Self {
+        self.line = line;
         self
     }
 
@@ -274,10 +285,17 @@ impl Split {
             content: edges.content,
         };
         let is_clear = pane.is_ready();
+        let has_shadow = pane.has_shadow();
+        let has_sidebar = !self.shut || is_moving;
+        let mut header = header.starting(Start::Beside(pane, says));
+        header.cover = (!self.line).then(|| {
+            let edge = has_sidebar.then_some(edges.sidebar - edges.content);
+            cover(edge, has_shadow, wanted.ground)
+        });
         Shown {
             place,
-            has_sidebar: !self.shut || is_moving,
-            header: header.starting(Start::Beside(pane, says)),
+            has_sidebar,
+            header,
             button: None,
             is_panel: true,
             is_clear,
@@ -361,7 +379,8 @@ impl RenderOnce for Split {
             let state = state.read(cx);
             (state.pane.clone(), state.hold.clone())
         };
-        let header = std::mem::replace(&mut self.header, Header::new(""));
+        let mut header = std::mem::replace(&mut self.header, Header::new(""));
+        header.line = self.line;
         let shown = match pane {
             Some(pane) => self.native(pane, header, window, cx),
             None => self.drawn(header, window, cx),
@@ -457,6 +476,43 @@ impl RenderOnce for Split {
                 })
             })
     }
+}
+
+/// The shadow of the panel on the contents: how far from its edge, and how
+/// strong. Measured on macOS 26, where only the main window has it.
+const SHADOW: [(f32, f32); 5] = [
+    (0., 0.045),
+    (6., 0.031),
+    (13., 0.018),
+    (22., 0.006),
+    (35., 0.),
+];
+
+/// The ground of the contents once more, over the line that the system draws
+/// under its toolbar and has no setting for. The panel, whose `edge` is so far
+/// from that of the contents, stays free and keeps its shadow.
+fn cover(edge: Option<f32>, has_shadow: bool, ground: Hsla) -> Div {
+    let from = edge.unwrap_or(0.);
+    let strip = div()
+        .absolute()
+        .top_0()
+        .h_full()
+        .left(px(from.max(0.)))
+        .right_0()
+        .overflow_hidden()
+        .bg(ground);
+    let shadow = edge.filter(|_| has_shadow).map(|_| SHADOW.windows(2));
+    strip.children(shadow.into_iter().flatten().map(|it| {
+        let [(start, dark), (end, light)] = [it[0], it[1]];
+        let stop = |strength, at| linear_color_stop(black().opacity(strength), at);
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(px(start + from.min(0.)))
+            .w(px(end - start))
+            .bg(linear_gradient(90., stop(dark, 0.), stop(light, 1.)))
+    }))
 }
 
 /// What the user drags to give the sidebar another width.
