@@ -232,9 +232,15 @@ pub(crate) fn window_drag(row: Div) -> Div {
     if cfg!(target_os = "windows") {
         // It is one for the system, but for what is over it.
         let row = row.window_control_area(WindowControlArea::Drag);
-        return row.on_mouse_down(MouseButton::Left, |_, _, cx| {
+        let row = row.on_mouse_down(MouseButton::Left, |_, _, cx| {
             GlobalState::suppress_text_selection(cx);
         });
+        #[cfg(target_os = "windows")]
+        let row = row.on_mouse_up(MouseButton::Right, |_, window, cx| {
+            cx.stop_propagation();
+            crate::platform::window_menu::open(window, cx);
+        });
+        return row;
     }
     let held = Rc::new(Cell::new(false));
     let moved = held.clone();

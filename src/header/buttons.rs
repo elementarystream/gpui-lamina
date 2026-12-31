@@ -11,10 +11,10 @@ use crate::words::words;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, App, Bounds, Decorations, Div, Global, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, StrokeOptions, Styled as _, Window, WindowButton,
-    WindowControlArea, WindowId, canvas, div, point, px, rgb, white,
+    AccessibleAction, App, Bounds, ContentMask, Decorations, Div, Global, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    Role, SharedString, StatefulInteractiveElement as _, StrokeOptions, Styled as _, Window,
+    WindowButton, WindowControlArea, WindowId, canvas, div, point, px, rgb, white,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -201,13 +201,16 @@ fn button((part, is_on): Part, look: Look, is_dim: bool, window: &Window, cx: &A
     let ink = match (look, is_active && is_on) {
         (Look::Gnome, true) => p.overlay(0.8, 1.),
         (Look::Gnome, false) => p.overlay(0.4, 0.5),
-        (_, true) => p.overlay(0.9, 1.),
-        (_, false) => p.overlay(0.36, 0.365),
+        (Look::Windows10, true) => p.overlay(1., 1.),
+        (Look::Windows10, false) => p.overlay(0.4, 0.365),
+        (Look::Windows11, true) => p.overlay(0.9, 1.),
+        (Look::Windows11, false) => p.overlay(0.36, 0.365),
     };
     // The grounds of WinUI, of Windows 10 and of libadwaita.
-    let red: Hsla = rgb(0xc42b1c).into();
+    let red = |it: u32| Hsla::from(rgb(it));
     let (rest, hover, press) = match look {
-        _ if is_close && look.is_windows() => (None, red, red.opacity(0.9)),
+        Look::Windows11 if is_close => (None, red(0xc42b1c), red(0xc42b1c).opacity(0.9)),
+        Look::Windows10 if is_close => (None, red(0xe81123), red(0xf1707a)),
         Look::Windows11 => (None, p.overlay(0.035, 0.06), p.overlay(0.024, 0.04)),
         Look::Windows10 => (None, p.overlay(0.1, 0.1), p.overlay(0.2, 0.2)),
         Look::Gnome => {
@@ -217,15 +220,12 @@ fn button((part, is_on): Part, look: Look, is_dim: bool, window: &Window, cx: &A
         }
     };
     let rest = rest.filter(|_| !is_dim);
-    let over = match is_close && look.is_windows() {
-        true => (white(), white().opacity(0.7)),
-        false => {
-            let full = match look {
-                Look::Gnome => p.overlay(0.8, 1.),
-                _ => p.overlay(0.9, 1.),
-            };
-            (full, full)
-        }
+    let over = match look {
+        Look::Windows11 if is_close => (white(), white().opacity(0.7)),
+        Look::Windows10 if is_close => (white(), white()),
+        Look::Windows11 => (p.overlay(0.9, 1.), p.overlay(0.9, 1.)),
+        Look::Windows10 => (p.overlay(1., 1.), p.overlay(1., 1.)),
+        Look::Gnome => (p.overlay(0.8, 1.), p.overlay(0.8, 1.)),
     };
     let group = id.clone();
     let mark = mark(part, look, is_large);
@@ -339,9 +339,15 @@ fn mark(part: WindowButton, look: Look, is_large: bool) -> impl IntoElement {
                 }
             }
         }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, window.text_style().color);
-        }
+        let Ok(path) = path.build() else {
+            return;
+        };
+        let color = window.text_style().color;
+        // The ends of slanted lines reach out of the square, which Windows cuts.
+        let square = Bounds::from_corners(at((0., 0.)), at((whole, whole)));
+        let mask = ContentMask { bounds: square };
+        let mask = look.is_windows().then_some(mask);
+        window.with_content_mask(mask, |window| window.paint_path(path, color));
     };
     canvas(|_, _, _| {}, paint).size(px(side)).flex_none()
 }
@@ -575,9 +581,12 @@ mod tests {
                     let close = window.find("window-close");
                     assert_eq!(close.label(), Some("Close"));
                     assert!(close.bounds().left() > end);
-                    let before = asked.get();
-                    window.click("window-close", cx);
-                    assert_eq!(asked.get(), before + 1);
+                    // The system presses those of Windows, and asks then.
+                    if !cfg!(target_os = "windows") {
+                        let before = asked.get();
+                        window.click("window-close", cx);
+                        assert_eq!(asked.get(), before + 1);
+                    }
                     // It may not, so it is still there.
                     window.render_frame(cx);
                     // A veil has them as long as the header does.

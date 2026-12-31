@@ -217,11 +217,15 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let has_middle = header.middle.is_some();
     let is_centered =
         !is_full && !has_middle && header.title.as_ref().is_some_and(|it| it.centered);
+    // What is in the middle is there of the window, and not of what its buttons
+    // leave. So their room is a part of both sides then.
+    let has_sides = is_centered || has_middle;
+    let (before, after) = if has_sides { (left, right) } else { (0., 0.) };
     let row = div()
         .relative()
         .h(px(HEIGHT))
-        .pl(px(left))
-        .pr(px(right))
+        .pl(px(left - before))
+        .pr(px(right - after))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -290,7 +294,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     }
     // Both sides of a title in the middle take the same room, as far as they
     // can.
-    let side = |it: Div| match is_centered || has_middle {
+    let side = |it: Div| match has_sides {
         true => div().flex().flex_1().flex_basis(px(0.)).child(it),
         false => it,
     };
@@ -306,8 +310,8 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
                 .flex_none()
                 // Without a title there is no gap before what comes next.
                 .pl(px(match is_full && !has_leading && !has_title {
-                    true => start - APART,
-                    false => start,
+                    true => before + start - APART,
+                    false => before + start,
                 }))
                 .when(has_leading, |it| {
                     it.child(leading.child(spots.measure("leading", 0.)))
@@ -321,7 +325,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             let end = div()
                 .flex()
                 .flex_none()
-                .when(!is_full, |it| it.pr(px(EDGE)))
+                .when(!is_full, |it| it.pr(px(EDGE + after)))
                 .when(has_groups || has_search, |it| it.child(end));
             // Beside what has no room, the rest stays near the title.
             let apart = !is_centered && !is_full;
@@ -331,7 +335,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             }
         })
         .when(is_full, |it| {
-            let last = last.ml_auto().mr(px(EDGE));
+            let last = last.ml_auto().mr(px(EDGE + after));
             it.child(if has_middle { side(last) } else { last })
         });
     let bar = div().relative().child(row);

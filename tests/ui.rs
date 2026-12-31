@@ -904,7 +904,10 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         assert_eq!(left(window), px(200.));
         assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
         // Both parts are below the header, which goes over the whole width.
-        assert_eq!(Split::header_room(200., false, window, cx), 800.);
+        // Up to the buttons of the window, where the header has them.
+        let most = window.try_find("window-minimize");
+        let most = most.map_or(800., |it| it.bounds().left().into());
+        assert_eq!(Split::header_room(200., false, window, cx), most);
         assert_eq!(Split::sidebar_room(200.), 199.);
         assert!(Split::card(false).is_flush());
         let top = |window: &Window, id: &'static str| window.find(id).bounds().top();
@@ -1038,7 +1041,9 @@ fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
                 let place = it.bounds();
                 assert!(place.left() >= end, "{id} over another one at {width}");
                 end = place.right();
-                assert!(end <= px(width - 7.), "{id} to {end} at {width}");
+                let close = window.try_find("window-minimize");
+                let most = close.map_or(px(width), |it| it.bounds().left());
+                assert!(end <= most - px(7.), "{id} to {end} at {width}");
                 if id == "header-title" {
                     let whole = *title.get_or_insert(place.size.width);
                     let is_whole = (place.size.width - whole).abs() <= px(1.);
@@ -1471,7 +1476,7 @@ fn a_screen_reader_says_what_stands_beside_the_pointer(cx: &mut TestAppContext) 
             })
             .collect();
         said.sort_unstable();
-        let expected = [
+        let mut expected = vec![
             ("Add", Some("Add a file")),
             ("Close", None),
             ("Keep", Some("For a day")),
@@ -1486,6 +1491,11 @@ fn a_screen_reader_says_what_stands_beside_the_pointer(cx: &mut TestAppContext) 
             ("Two", None),
             ("Two", None),
         ];
+        // Where the header has the buttons of the window.
+        if window.try_find("window-close").is_some() {
+            expected.extend(["Close", "Maximize", "Minimize"].map(|it| (it, None)));
+            expected.sort_unstable();
+        }
         assert_eq!(said, expected);
     })
     .unwrap();
