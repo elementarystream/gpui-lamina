@@ -4,6 +4,21 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Added
+
+- `Table`: the app can give it the keyboard with `track_focus`, and name its rows for a screen reader with `row_label`.
+- `table`: `row_bounds` and `rows_in_view` tell where the rows are, and `HEADER` how high the titles.
+- `Column::spoken`: what a screen reader says for a title, for example with the order of the rows.
+- `Selection`: `anchor` and `with_anchor`, the row where a range begins.
+- `Split::line`: puts the line under the header on and off, for an app some of whose contents have an edge of their own.
+
+### Fixed
+
+- A screen reader follows the row that the arrow keys go to in a `Table`.
+- A screen reader says the `tip` of a control, for example why a button is off, unless it is the same as the name.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
@@ -68,7 +83,8 @@ What changes for the apps that use this crate, and for the people who use those 
 
 First release.
 
-[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.0...next
+[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.1...next
+[0.3.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.1.0...v0.1.1

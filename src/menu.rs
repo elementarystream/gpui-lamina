@@ -8,7 +8,7 @@ use crate::motion::Fade;
 use crate::platform;
 use crate::popover::Layer;
 use crate::text::Found;
-use crate::text::tip;
+use crate::text::{tip, tipped};
 use crate::theme::{Palette, palette, size, theme};
 use crate::{Glyph, Icon, icon};
 use gpui_kit::TestSupportExt as _;
@@ -890,7 +890,7 @@ fn row(
         .when(entry.checked, |it| it.aria_toggled(Toggled::True))
         .when(has_submenu, |it| it.aria_expanded(light != Light::Off))
         .when_some(entry.tip.clone(), |it, text| {
-            it.aria_description(text.clone()).tooltip(tip(text))
+            tipped(it, &entry.label, None, text)
         })
         .when(!columns.checks, |it| it.pl(px(left)))
         .pr(px(MARGIN - PADDING))

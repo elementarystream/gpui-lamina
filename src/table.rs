@@ -8,20 +8,22 @@ use crate::{Glyph, MenuHandle, Selection, control, menu, scroll};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, ElementId, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, ElementId, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas,
     deferred, div, fill, point, px, size as area, uniform_list,
 };
 use std::cell::Cell as Shared;
+use std::ops::Range;
 use std::rc::Rc;
 
 mod press;
 
 use press::{Follow, Goes, How, Presses};
 
-const HEADER: f32 = 28.;
+/// How high the titles are, for what an app draws over the rows alone.
+pub const HEADER: f32 = 28.;
 const ROW: f32 = 24.;
 /// The least that a row can be high.
 const LOW: f32 = 16.;
@@ -52,6 +54,37 @@ const AFTER_EDGE: f32 = 1.;
 /// A column has at least the room for the mark of its order.
 const NARROW: f32 = 36.;
 
+/// Where a row of a [`Table`] is in the window, for example for
+/// [`crate::MenuHandle::open_for_row`]. The handle is that of
+/// [`Table::track_scroll`]. None before the table was drawn, and beyond its last
+/// row. A row that is scrolled away is above or below the table.
+///
+/// It has the width of its ground when that is chosen.
+pub fn row_bounds(scroll: &UniformListScrollHandle, row: usize) -> Option<Bounds<Pixels>> {
+    let base = scroll.0.borrow().base_handle.clone();
+    let mut bounds = base.bounds_for_item(row)?;
+    bounds.origin.y += base.offset().y;
+    bounds.origin.x += px(INSET);
+    bounds.size.width -= px(2. * INSET);
+    Some(bounds)
+}
+
+/// The rows of a [`Table`] that are seen, also those of which only a part is, as
+/// they were drawn last. The handle is that of [`Table::track_scroll`].
+pub fn rows_in_view(scroll: &UniformListScrollHandle) -> Range<usize> {
+    let base = scroll.0.borrow().base_handle.clone();
+    let Some(first) = base.bounds_for_item(0).filter(|it| it.size.height > px(0.)) else {
+        return 0..0;
+    };
+    let (view, top) = (base.bounds(), first.top() + base.offset().y);
+    let at = |y: Pixels| f32::from(y - top) / f32::from(first.size.height);
+    // One that only touches an edge is not seen.
+    let from = (at(view.top()) + 0.001).floor().max(0.) as usize;
+    let to = (at(view.bottom()) - 0.001).ceil().max(0.) as usize;
+    let is_row = |row: &usize| base.bounds_for_item(*row).is_some();
+    from..(from..to).rev().find(is_row).map_or(from, |last| last + 1)
+}
+
 /// The order of the rows by one column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -74,6 +107,7 @@ impl Order {
 #[derive(Clone)]
 pub struct Column {
     title: SharedString,
+    spoken: Option<SharedString>,
     width: Option<f32>,
     is_number: bool,
     sorts: Option<Order>,
@@ -84,6 +118,7 @@ impl Column {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            spoken: None,
             width: None,
             is_number: false,
             sorts: None,
@@ -105,6 +140,13 @@ impl Column {
     /// Lets a click on the title sort by it, the first time in that `order`.
     pub fn sorts(mut self, order: Order) -> Self {
         self.sorts = Some(order);
+        self
+    }
+
+    /// What a screen reader says in place of the title, for example with the order
+    /// of the rows after it: the toolkit has no other way to tell that.
+    pub fn spoken(mut self, text: impl Into<SharedString>) -> Self {
+        self.spoken = Some(text.into());
         self
     }
 
@@ -255,6 +297,7 @@ type Rows = Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<Cell>>;
 type Sort = Rc<dyn Fn((usize, Order), &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(Selection, &mut Window, &mut App)>;
 type Movable = Rc<dyn Fn(usize) -> bool>;
+type Label = Rc<dyn Fn(usize, &mut Window, &mut App) -> SharedString>;
 type Key = Rc<dyn Fn(usize) -> ElementId>;
 type Move = Rc<dyn Fn((Selection, usize), &mut Window, &mut App)>;
 type Resize = Rc<dyn Fn((usize, f32), &mut Window, &mut App)>;
@@ -300,6 +343,8 @@ pub struct Table {
     resize: Option<Resize>,
     menu: Option<(MenuHandle, Entries)>,
     scroll: Option<UniformListScrollHandle>,
+    focus: Option<FocusHandle>,
+    row_label: Option<Label>,
 }
 
 impl Table {
@@ -333,6 +378,8 @@ impl Table {
             resize: None,
             menu: None,
             scroll: None,
+            focus: None,
+            row_label: None,
         }
     }
 
@@ -463,6 +510,19 @@ impl Table {
         self
     }
 
+    /// What a screen reader says for a row, before the names of its cells, for
+    /// example a sentence with its state. Without it a row has no name, as in
+    /// AppKit. As [`Self::rows`] it is asked only for the rows that are drawn.
+    pub fn row_label<L: Into<SharedString>>(
+        mut self,
+        label: impl Fn(usize, &mut Window, &mut App) -> L + 'static,
+    ) -> Self {
+        self.row_label = Some(Rc::new(move |row, window, cx| {
+            label(row, window, cx).into()
+        }));
+        self
+    }
+
     /// Which rows [`Self::on_move`] is for, for example those that wait. The
     /// others stay, and none goes between two of them.
     pub fn movable(mut self, movable: impl Fn(usize) -> bool + 'static) -> Self {
@@ -525,6 +585,15 @@ impl Table {
     /// Scrolls by a handle of the app, which can bring a row into view with it.
     pub fn track_scroll(mut self, scroll: &UniformListScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
+        self
+    }
+
+    /// Has the keyboard by a handle of the app, which can give it to the table with
+    /// that, for example once a window opened or a name was changed. The table
+    /// makes it a stop of Tab where rows can be chosen, and leaves its
+    /// `tab_index`.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -771,7 +840,12 @@ impl Table {
                 .id((self.id.clone(), at))
                 .test_support()
                 .role(Role::ColumnHeader)
-                .aria_label(column.title.clone())
+                .aria_label(
+                    column
+                        .spoken
+                        .clone()
+                        .unwrap_or_else(|| column.title.clone()),
+                )
                 .aria_column_index(at)
                 .aria_selected(order.is_some())
                 .relative()
@@ -836,7 +910,11 @@ impl RenderOnce for Table {
             own.read(cx).clone()
         });
         let can_select = self.select.is_some();
-        let (focus, _) = control::focus(self.id.clone(), can_select, window, cx);
+        let tracks = can_select || self.focus.is_some();
+        let focus = match self.focus.take() {
+            Some(focus) => focus,
+            None => control::focus(self.id.clone(), can_select, window, cx).0,
+        };
         // As a text field: Tab stops at a list also where it passes buttons.
         let focus = focus.tab_stop(can_select);
         // Also while a field or a button in a row has the keyboard.
@@ -896,6 +974,10 @@ impl RenderOnce for Table {
         let total = total.map(|cells| Self::sums(&self.columns, cells, window, cx));
         let (columns, rows) = (self.columns.clone(), self.rows);
         let selected = Rc::new(self.selected.within(self.count));
+        // The row that a screen reader goes to, and not while another element
+        // around the table has the keyboard: that would lose it to the row.
+        let reads = focus.is_focused(window).then(|| selected.cursor());
+        let reads = reads.flatten();
         let (count, height, takes_many) = (self.count, self.row, self.takes_many);
         let is_ruled = self.is_ruled;
         let lifted = presses.lifted().map(|lifted| {
@@ -952,6 +1034,7 @@ impl RenderOnce for Table {
                 },
             )
         });
+        let row_label = self.row_label.take();
         let (id, select, held) = (self.id.clone(), self.select.clone(), focus.clone());
         let (open, opens_at, chosen) = (self.open, opens.clone(), selected.clone());
         let follows = follow.clone();
@@ -964,6 +1047,7 @@ impl RenderOnce for Table {
                     let inks = Inks::new(is_selected, is_held, &p);
                     let around = Around::row(is_selected && is_held);
                     let cells = around.within(|| rows(at, window, cx));
+                    let label = row_label.as_ref().map(|label| label(at, window, cx));
                     let cells = line(&columns, cells, inks, window);
                     // Chosen rows beside each other are one shape.
                     let joins_last = is_selected && at > 0 && chosen.contains(at - 1);
@@ -997,6 +1081,8 @@ impl RenderOnce for Table {
                         .role(Role::Row)
                         .aria_row_index(at)
                         .aria_selected(is_selected)
+                        .when_some(label, |it, label| it.aria_label(label))
+                        .when(reads == Some(at), |it| it.aria_active_descendant())
                         .relative()
                         .h_full()
                         .mx(px(INSET))
@@ -1219,46 +1305,46 @@ impl RenderOnce for Table {
             .text_color(p.label())
             .child(wide)
             .child(bar)
+            .when(tracks, |it| it.track_focus(&focus))
             .when_some(self.select, |it, select| {
                 let keys = focus.clone();
-                it.track_focus(&focus)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        // A field or a button in a row has its own keys.
-                        if !keys.is_focused(window) {
-                            return;
-                        }
-                        let key = event.keystroke.key.as_str();
-                        let modifiers = event.keystroke.modifiers;
-                        let extends = takes_many && modifiers == Modifiers::shift();
-                        if takes_many && key == "a" && modifiers == Modifiers::secondary_key(cx) {
-                            select(Selection::all(count), window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if modifiers.modified() && !extends {
-                            return;
-                        }
-                        if let Some(at) = step(key, &selected, count) {
-                            scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-                            let next = match extends {
-                                true => (*selected).clone().through(at),
-                                false => Selection::row(at),
-                            };
-                            if next != *selected {
-                                select(next, window, cx);
-                            }
-                        } else if let Some(by) = page(key) {
-                            let (mut to, most) = (base.offset(), base.max_offset().y);
-                            let by = f32::from(base.bounds().size.height) * by;
-                            let y = (f32::from(to.y) - by).clamp(-f32::from(most), 0.);
-                            to.y = Pixels::from(y);
-                            base.set_offset(to);
-                            window.refresh();
-                        } else {
-                            return;
-                        }
+                it.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    // A field or a button in a row has its own keys.
+                    if !keys.is_focused(window) {
+                        return;
+                    }
+                    let key = event.keystroke.key.as_str();
+                    let modifiers = event.keystroke.modifiers;
+                    let extends = takes_many && modifiers == Modifiers::shift();
+                    if takes_many && key == "a" && modifiers == Modifiers::secondary_key(cx) {
+                        select(Selection::all(count), window, cx);
                         cx.stop_propagation();
-                    })
+                        return;
+                    }
+                    if modifiers.modified() && !extends {
+                        return;
+                    }
+                    if let Some(at) = step(key, &selected, count) {
+                        scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                        let next = match extends {
+                            true => (*selected).clone().through(at),
+                            false => Selection::row(at),
+                        };
+                        if next != *selected {
+                            select(next, window, cx);
+                        }
+                    } else if let Some(by) = page(key) {
+                        let (mut to, most) = (base.offset(), base.max_offset().y);
+                        let by = f32::from(base.bounds().size.height) * by;
+                        let y = (f32::from(to.y) - by).clamp(-f32::from(most), 0.);
+                        to.y = Pixels::from(y);
+                        base.set_offset(to);
+                        window.refresh();
+                    } else {
+                        return;
+                    }
+                    cx.stop_propagation();
+                })
             })
     }
 }

@@ -65,6 +65,7 @@ pub struct Split {
     width: f32,
     limits: (f32, f32),
     shut: bool,
+    line: Option<bool>,
     resize: Option<Resize>,
     toggle: Option<Toggle>,
 }
@@ -86,6 +87,7 @@ impl Split {
             width: WIDTH,
             limits: LIMITS,
             shut: false,
+            line: None,
             resize: None,
             toggle: None,
         }
@@ -113,6 +115,19 @@ impl Split {
     /// Whether the sidebar is away. It goes and comes with a motion.
     pub fn shut(mut self, shut: bool) -> Self {
         self.shut = shut;
+        self
+    }
+
+    /// Whether there is a line between the header and the contents. This is for
+    /// an app some of whose contents bring an edge of their own, such as a card
+    /// right under the header: it says so for all of them.
+    ///
+    /// Without this there is one. On macOS 26 that is part of the header of the
+    /// system, which has a ground of its own. With this, on or off, the header
+    /// has the ground of the contents there, and its text is a little stronger.
+    /// In full screen the system draws its header with the line all the same.
+    pub fn line(mut self, line: bool) -> Self {
+        self.line = Some(line);
         self
     }
 
@@ -361,7 +376,8 @@ impl RenderOnce for Split {
             let state = state.read(cx);
             (state.pane.clone(), state.hold.clone())
         };
-        let header = std::mem::replace(&mut self.header, Header::new(""));
+        let mut header = std::mem::replace(&mut self.header, Header::new(""));
+        header.line = self.line;
         let shown = match pane {
             Some(pane) => self.native(pane, header, window, cx),
             None => self.drawn(header, window, cx),

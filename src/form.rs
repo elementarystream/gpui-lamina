@@ -8,7 +8,7 @@ use crate::baseline::Line;
 use crate::control::{self, Part, bezel, focus_ring};
 use crate::menu::{Entry, MenuButton};
 use crate::sign::Tone;
-use crate::text::{Found, keep_words, tip};
+use crate::text::{Found, keep_words, tipped};
 use crate::theme::{Palette, palette, size, theme};
 use crate::words::{fill, words};
 use gpui_kit::TestSupportExt as _;
@@ -152,6 +152,7 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on = self.on;
+        let (name, note) = (self.label.clone(), self.note.clone());
         let shape = (false, on, self.disabled);
         let focus = control::focus(self.id.clone(), !self.disabled, window, cx);
         toggle_row(
@@ -165,7 +166,9 @@ impl RenderOnce for Checkbox {
         )
         .role(Role::CheckBox)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .when_some(self.tip, |it, text| it.tooltip(tip(text)))
+        .when_some(self.tip, |it, text| {
+            tipped(it, &name, note.as_deref(), text)
+        })
         .when_some(self.change.filter(|_| !self.disabled), |it, change| {
             it.on_click(move |_, window, cx| change(!on, window, cx))
         })
@@ -478,6 +481,8 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for RadioGroup<T> {
         for (index, choice) in self.choices.into_iter().enumerate() {
             let on = choice.value == self.chosen;
             let change = self.change.clone();
+            let name = choice.spoken.clone().unwrap_or(choice.label.clone());
+            let below = choice.note.clone();
             let note = (choice.note, self.is_mono);
             let disabled = self.disabled || choice.disabled;
             let shape = (true, on, disabled);
@@ -490,7 +495,9 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for RadioGroup<T> {
                     .role(Role::RadioButton)
                     .aria_selected(on)
                     .when_some(choice.spoken, |it, text| it.aria_label(text))
-                    .when_some(choice.tip, |it, text| it.tooltip(tip(text)))
+                    .when_some(choice.tip, |it, text| {
+                        tipped(it, &name, below.as_deref(), text)
+                    })
                     .when(!disabled, |it| {
                         it.on_click(move |_, window, cx| change(choice.value, window, cx))
                     }),
@@ -556,10 +563,10 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                 .track_focus(&focus)
                 .when(ring, |it| it.child(focus_ring(radius, &p)))
                 .role(Role::RadioButton)
-                .aria_label(spoken)
+                .aria_label(spoken.clone())
                 .aria_selected(on)
                 .aria_disabled(disabled)
-                .when_some(choice.tip, |it, text| it.tooltip(tip(text)))
+                .when_some(choice.tip, |it, text| tipped(it, &spoken, None, text))
                 .h_full()
                 .flex()
                 .map(|it| match self.is_even {

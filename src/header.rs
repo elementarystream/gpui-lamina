@@ -345,6 +345,8 @@ pub struct Header {
     pub(crate) tabs_label: Option<SharedString>,
     pub(crate) disabled: bool,
     pub(crate) start: Start,
+    /// Whether there is a line under it, if the app says so.
+    pub(crate) line: Option<bool>,
 }
 
 impl Header {
@@ -361,6 +363,7 @@ impl Header {
             tabs_label: None,
             disabled: false,
             start: Start::default(),
+            line: None,
         }
     }
 
@@ -514,10 +517,11 @@ impl RenderOnce for Header {
             panel::go_gently(panel, &state, cx);
         }
         // As under a toolbar of the system whose content begins below it.
-        let line = div().absolute().bottom_0().left_0().w_full().h(px(1.));
-        // Over a split view the system draws it.
-        let has_line = matches!(&self.start, Start::Beside(pane, _) if pane.is_ready());
-        let line = (!has_line).then(|| line.bg(p.separator));
+        // Over a split view the system draws it, if the app leaves that to it.
+        let is_beside = matches!(&self.start, Start::Beside(pane, _) if pane.is_ready());
+        let line = self.line.unwrap_or(!is_beside);
+        let line = line.then(|| div().absolute().bottom_0().left_0().w_full().h(px(1.)));
+        let line = line.map(|it| it.bg(p.separator));
         let frame = div().id(id).relative().flex_none().w_full();
         let frame = frame.children(line);
         let (frame, layer) = match bar {

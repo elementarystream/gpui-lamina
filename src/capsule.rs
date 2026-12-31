@@ -7,7 +7,7 @@ use crate::icons::{self, Spot};
 use crate::menu::{self, Entry, Menu, Place};
 use crate::progress::Ring;
 use crate::text::Found;
-use crate::text::tip;
+use crate::text::tipped;
 use crate::theme::{Palette, palette, size};
 use crate::{Glyph, StatusDot};
 use gpui_kit::TestSupportExt as _;
@@ -207,7 +207,10 @@ impl Face {
                 )
             })
             .children(badge)
-            .tooltip(tip(self.tip.unwrap_or(self.label)))
+            .map(|it| {
+                let text = self.tip.unwrap_or_else(|| self.label.clone());
+                tipped(it, &self.label, None, text)
+            })
     }
 }
 
