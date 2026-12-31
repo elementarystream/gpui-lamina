@@ -1437,10 +1437,11 @@ impl Inner {
             }
         }
         let is_beside = matches!(wanted.start, Start::Beside(..));
-        // The system draws what is on a bar that is clear in other colours. The
-        // toolkit makes it clear again after full screen.
-        if is_beside && self.window.titlebarAppearsTransparent() {
-            self.window.setTitlebarAppearsTransparent(false);
+        // The system draws what is on a bar that is clear in other colours, and
+        // no line under it. The toolkit makes it clear again after full screen.
+        let is_clear = wanted.line.is_some() && !self.is_in_full_screen();
+        if is_beside && self.window.titlebarAppearsTransparent() != is_clear {
+            self.window.setTitlebarAppearsTransparent(is_clear);
         }
         let is_active = self.window.isMainWindow();
         if self.was_active.replace(is_active) != is_active

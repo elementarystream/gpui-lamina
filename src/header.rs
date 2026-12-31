@@ -22,9 +22,8 @@ use crate::platform;
 use crate::progress::Ring;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, div, point,
-    px,
+    AnyElement, App, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, div, point, px,
 };
 use panel::Open;
 pub(crate) use panel::PanelSpot;
@@ -346,10 +345,8 @@ pub struct Header {
     pub(crate) tabs_label: Option<SharedString>,
     pub(crate) disabled: bool,
     pub(crate) start: Start,
-    /// Whether there is a line under it.
-    pub(crate) line: bool,
-    /// What hides the line of the system.
-    pub(crate) cover: Option<Div>,
+    /// Whether there is a line under it, if the app says so.
+    pub(crate) line: Option<bool>,
 }
 
 impl Header {
@@ -366,8 +363,7 @@ impl Header {
             tabs_label: None,
             disabled: false,
             start: Start::default(),
-            line: true,
-            cover: None,
+            line: None,
         }
     }
 
@@ -521,13 +517,11 @@ impl RenderOnce for Header {
             panel::go_gently(panel, &state, cx);
         }
         // As under a toolbar of the system whose content begins below it.
-        let line = div().absolute().bottom_0().left_0().w_full().h(px(1.));
-        // Over a split view the system draws it.
-        let has_line = matches!(&self.start, Start::Beside(pane, _) if pane.is_ready());
-        let line = match has_line {
-            true => self.cover.take().map(|cover| line.child(cover)),
-            false => self.line.then(|| line.bg(p.separator)),
-        };
+        // Over a split view the system draws it, if the app leaves that to it.
+        let is_beside = matches!(&self.start, Start::Beside(pane, _) if pane.is_ready());
+        let line = self.line.unwrap_or(!is_beside);
+        let line = line.then(|| div().absolute().bottom_0().left_0().w_full().h(px(1.)));
+        let line = line.map(|it| it.bg(p.separator));
         let frame = div().id(id).relative().flex_none().w_full();
         let frame = frame.children(line);
         let (frame, layer) = match bar {

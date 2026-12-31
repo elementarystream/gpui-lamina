@@ -10,7 +10,7 @@ What changes for the apps that use this crate, and for the people who use those 
 - `table`: `row_bounds` and `rows_in_view` tell where the rows are, and `HEADER` how high the titles.
 - `Column::spoken`: what a screen reader says for a title, for example with the order of the rows.
 - `Selection`: `anchor` and `with_anchor`, the row where a range begins.
-- `Split::line`: leaves out the line under the header, for contents with an edge of their own.
+- `Split::line`: puts the line under the header on and off, for an app some of whose contents have an edge of their own.
 
 ### Fixed
 

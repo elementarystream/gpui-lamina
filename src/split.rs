@@ -17,8 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
     Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, black,
-    div, linear_color_stop, linear_gradient, px,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -66,7 +65,7 @@ pub struct Split {
     width: f32,
     limits: (f32, f32),
     shut: bool,
-    line: bool,
+    line: Option<bool>,
     resize: Option<Resize>,
     toggle: Option<Toggle>,
 }
@@ -88,7 +87,7 @@ impl Split {
             width: WIDTH,
             limits: LIMITS,
             shut: false,
-            line: true,
+            line: None,
             resize: None,
             toggle: None,
         }
@@ -119,12 +118,16 @@ impl Split {
         self
     }
 
-    /// Whether there is a line between the header and the contents, as there is
-    /// if the app does not say it. Contents that bring an edge of their own can
-    /// do without. In full screen macOS 26 draws it all the same, over the
-    /// sidebar, too.
+    /// Whether there is a line between the header and the contents. This is for
+    /// an app some of whose contents bring an edge of their own, such as a card
+    /// right under the header: it says so for all of them.
+    ///
+    /// Without this there is one. On macOS 26 that is part of the header of the
+    /// system, which has a ground of its own. With this, on or off, the header
+    /// has the ground of the contents there, and its text is a little stronger.
+    /// In full screen the system draws its header with the line all the same.
     pub fn line(mut self, line: bool) -> Self {
-        self.line = line;
+        self.line = Some(line);
         self
     }
 
@@ -286,17 +289,10 @@ impl Split {
             content: edges.content,
         };
         let is_clear = pane.is_ready();
-        let has_shadow = pane.has_shadow();
-        let has_sidebar = !self.shut || is_moving;
-        let mut header = header.starting(Start::Beside(pane, says));
-        header.cover = (!self.line).then(|| {
-            let edge = has_sidebar.then_some(edges.sidebar - edges.content);
-            cover(edge, has_shadow, wanted.ground)
-        });
         Shown {
             place,
-            has_sidebar,
-            header,
+            has_sidebar: !self.shut || is_moving,
+            header: header.starting(Start::Beside(pane, says)),
             button: None,
             is_panel: true,
             is_clear,
@@ -477,43 +473,6 @@ impl RenderOnce for Split {
                 })
             })
     }
-}
-
-/// The shadow of the panel on the contents: how far from its edge, and how
-/// strong. Measured on macOS 26, where only the main window has it.
-const SHADOW: [(f32, f32); 5] = [
-    (0., 0.045),
-    (6., 0.031),
-    (13., 0.018),
-    (22., 0.006),
-    (35., 0.),
-];
-
-/// The ground of the contents once more, over the line that the system draws
-/// under its toolbar and has no setting for. The panel, whose `edge` is so far
-/// from that of the contents, stays free and keeps its shadow.
-fn cover(edge: Option<f32>, has_shadow: bool, ground: Hsla) -> Div {
-    let from = edge.unwrap_or(0.);
-    let strip = div()
-        .absolute()
-        .top_0()
-        .h_full()
-        .left(px(from.max(0.)))
-        .right_0()
-        .overflow_hidden()
-        .bg(ground);
-    let shadow = edge.filter(|_| has_shadow).map(|_| SHADOW.windows(2));
-    strip.children(shadow.into_iter().flatten().map(|it| {
-        let [(start, dark), (end, light)] = [it[0], it[1]];
-        let stop = |strength, at| linear_color_stop(black().opacity(strength), at);
-        div()
-            .absolute()
-            .top_0()
-            .h_full()
-            .left(px(start + from.min(0.)))
-            .w(px(end - start))
-            .bg(linear_gradient(90., stop(dark, 0.), stop(light, 1.)))
-    }))
 }
 
 /// What the user drags to give the sidebar another width.
