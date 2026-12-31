@@ -11,7 +11,9 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ### Fixed
 
-- On macOS 26 the contents, and native views in them, stay exactly beside the sidebar while it goes or comes, also where the app draws slowly.
+- On macOS 26 the contents, and native views in them, move in the same picture as the sidebar while it goes or comes, also where the app draws slowly. In a window that is not active and in Low Power Mode, GPUI draws every second picture only.
+- On macOS 26 the sidebar gets a width that the app sets while it goes or comes, and leaves no gap then.
+- On macOS 26 the contents of the sidebar no longer jump when it goes in a window that is too narrow for it.
 
 ## [0.4.0] - 2027-01-01
 

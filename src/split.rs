@@ -167,8 +167,9 @@ impl Split {
     }
 
     /// Whether the contents are a card that stands as [`Room::card`] says. The
-    /// line between it and the header then comes and goes with the sidebar, and
-    /// [`Self::line`] is for the other contents of the app.
+    /// line between it and the header then comes and goes with the sidebar. An app
+    /// that has other contents, too, turns this off for them and gives them a
+    /// [`Self::line`], which also says what holds in full screen.
     pub fn carded(mut self, carded: bool) -> Self {
         self.carded = carded;
         self
@@ -210,7 +211,8 @@ impl Card {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Room {
-    /// All below the header, from the sidebar to the edge of the window.
+    /// All below the header, from the sidebar to the edge of the window. If the
+    /// sidebar comes back before it was away, it covers some of that on the way.
     pub size: Size<Pixels>,
     /// How a card stands in it. That is something between both kinds of
     /// [`Split::card`] while the sidebar goes or comes.
@@ -404,10 +406,7 @@ impl Split {
         let edges = edges.unwrap_or(Edges::both(rest));
         // The panel can be wider for a moment, and narrower in a narrow window.
         let width = match (is_moving, self.shut) {
-            (true, _) => {
-                let comes = pane.comes_with().unwrap_or(self.width);
-                comes.max(edges.content)
-            }
+            (true, _) => pane.whole().unwrap_or(self.width).max(edges.content),
             (false, true) => self.width,
             (false, false) => edges.content,
         };

@@ -7,7 +7,7 @@ use super::menu;
 use crate::header::Act;
 use crate::split::{Edges, PANEL_GAP, Wanted};
 use crate::theme;
-use gpui_kit::{App, AsyncWindowContext, EntityId, Hsla, Window};
+use gpui_kit::{App, AsyncWindowContext, EntityId, Hsla, PowerMode, ThermalState, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -18,11 +18,17 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 /// After this the sidebar is in its place for sure. The system needs 0.25
-/// seconds.
+/// seconds, and takes back another width that it gets before.
 const MOVES: Duration = Duration::from_millis(400);
+/// After this it takes one, if it is not late.
+const TAKES: Duration = Duration::from_millis(300);
 
-/// The toolkit draws a window that is not active 30 times a second.
-const SELDOM: Duration = Duration::from_millis(28);
+/// How long the toolkit waits between two pictures of a window that is not
+/// active, or in Low Power Mode, and of one in a hot computer.
+const SELDOM: Duration = Duration::from_micros(33_333);
+const HOT: Duration = Duration::from_micros(16_667);
+/// A picture is a little sooner or later than the one of the screen.
+const SPARE: Duration = Duration::from_millis(4);
 
 /// The system warns of what is far more.
 const MOST: f32 = 5000.;
@@ -209,13 +215,17 @@ struct Inner {
     is_waiting: Cell<bool>,
     /// Since when the sidebar goes or comes.
     moves: Cell<Option<Instant>>,
+    /// When it last began to.
+    began: Cell<Option<Instant>>,
     /// Where the contents began at that time, and where they go.
     from: Cell<f32>,
     to: Cell<f32>,
+    /// Where they begin beside the whole sidebar that goes or comes.
+    whole: Cell<f32>,
     /// The view of the toolkit that has the sidebar.
     owner: Cell<Option<EntityId>>,
-    /// When the toolkit last drew it.
-    drew: Cell<Option<Instant>>,
+    /// When the toolkit last drew it, and where the contents began then.
+    drew: Cell<Option<(Instant, f32)>>,
     /// Where the contents begin, if that is not where the app wants them.
     off: Cell<Option<f32>>,
 }
@@ -236,10 +246,12 @@ impl Pane {
             built: RefCell::default(),
             is_waiting: Cell::default(),
             moves: Cell::default(),
-            owner: Cell::default(),
-            drew: Cell::default(),
+            began: Cell::default(),
             from: Cell::default(),
             to: Cell::default(),
+            whole: Cell::default(),
+            owner: Cell::default(),
+            drew: Cell::default(),
             off: Cell::default(),
         });
         PANES.with_borrow_mut(|all| {
@@ -255,7 +267,6 @@ impl Pane {
         let inner = &self.0;
         inner.act.replace(act);
         inner.owner.set(Some(owner));
-        inner.drew.set(Some(Instant::now()));
         let is_new = inner.wanted.replace(Some(wanted)) != Some(wanted);
         let is_there = inner.is_there();
         if is_there {
@@ -264,26 +275,35 @@ impl Pane {
         if is_new || is_there {
             inner.sync_later();
         }
-        match &*inner.built.borrow() {
+        let edges = match &*inner.built.borrow() {
             Some(built) if inner.moves.get().is_some() => Some(inner.on_the_way(built)),
             // It goes on the next turn.
             Some(built) if built.item.isCollapsed() != wanted.shut => {
                 Some(Edges::both(built.edge()))
             }
-            // It is as wide as the app wants it on the next turn.
-            Some(built) if !inner.is_waiting.get() => {
+            // It is as wide as the app wants it on the next turn, or later.
+            Some(built) if !inner.is_waiting.get() || !inner.takes() => {
                 built.off(wanted.width, wanted.shut).map(Edges::both)
             }
             _ => inner.off.get().map(Edges::both),
-        }
+        };
+        let rest = if wanted.shut { 0. } else { wanted.width };
+        let content = edges.map_or(rest, |it| it.content);
+        inner.drew.set(Some((Instant::now(), content)));
+        edges
     }
 
-    /// How wide the sidebar comes, which the app may have changed since.
-    pub fn comes_with(&self) -> Option<f32> {
+    /// Where the contents begin beside the whole sidebar that goes or comes. The
+    /// app may have changed the width since.
+    pub fn whole(&self) -> Option<f32> {
         let inner = &self.0;
-        let built = inner.built.borrow();
-        let comes = |it: &Built| inner.moves.get().is_some() && !it.item.isCollapsed();
-        built.as_ref().is_some_and(comes).then(|| inner.to.get())
+        let shuts = inner.wanted.get().is_some_and(|it| it.shut);
+        match (inner.moves.get(), &*inner.built.borrow()) {
+            (Some(_), _) => Some(inner.whole.get()),
+            // It goes on the next turn.
+            (None, Some(built)) if shuts && !built.item.isCollapsed() => Some(built.edge()),
+            _ => None,
+        }
     }
 
     /// Whether the system draws the grounds by now.
@@ -323,14 +343,23 @@ impl Inner {
             .detach();
     }
 
-    /// Draws once more when the sidebar is in its place.
+    /// Looks once more when the system is done with the sidebar for sure.
     fn end_later(self: &Rc<Self>) {
         let inner = Rc::downgrade(self);
         self.cx
             .spawn(async move |cx| {
                 let pause = MOVES + Duration::from_millis(20);
                 cx.background_executor().timer(pause).await;
-                if inner.upgrade().is_some_and(|it| it.is_there()) {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                // It may have turned round since.
+                if inner.began.get().is_none_or(|it| it.elapsed() < MOVES) {
+                    return;
+                }
+                let is_late = inner.moves.take().is_some();
+                inner.sync();
+                if is_late {
                     // The window can be gone.
                     let _ = cx.update(|window, _| window.refresh());
                 }
@@ -360,25 +389,60 @@ impl Inner {
         });
     }
 
-    /// The system has just moved the sidebar. The toolkit draws before that is
-    /// on the screen, and then both get there at once.
-    fn keep_up(&self) {
-        let Some(owner) = self.owner.get().filter(|_| self.moves.get().is_some()) else {
+    /// Draws again if the system has just moved the edge of the contents.
+    fn keep_up(self: &Rc<Self>) {
+        let edge = self.built.borrow().as_ref().map(Built::edge);
+        // At rest a part of a point is left.
+        let least = if self.moves.get().is_some() {
+            0.01
+        } else {
+            0.6
+        };
+        let is_off =
+            |(_, drawn): (Instant, f32)| edge.is_some_and(|it| (it - drawn).abs() >= least);
+        if self.drew.get().is_some_and(is_off) {
+            self.draw();
+        }
+    }
+
+    /// The toolkit draws before the parts of the system are on the screen, and
+    /// then all get there at once: not where it draws less often than the
+    /// screen, or while the app is at work.
+    fn draw(self: &Rc<Self>) {
+        let (Some(owner), Some((since, _))) = (self.owner.get(), self.drew.get()) else {
             return;
         };
-        // Not while the app is at work. Then the next frame is a little late.
-        let is_on = self.cx.clone().update(|window, cx| {
-            // The toolkit would put off what comes sooner.
-            let is_soon = !window.is_window_active()
-                && self.drew.get().is_some_and(|it| it.elapsed() < SELDOM);
-            if !is_soon {
+        let wait = self.cx.clone().update(|window, cx| {
+            // The toolkit would put off what comes sooner, to where the sidebar
+            // is elsewhere by then.
+            let wait = least_pause(window, cx).filter(|it| since.elapsed() + SPARE < *it);
+            if wait.is_none() {
                 cx.notify(owner);
             }
-            !is_soon
+            wait
         });
-        if is_on.unwrap_or(false) {
-            self.view.setNeedsDisplay(true);
+        match wait {
+            Ok(None) => self.view.setNeedsDisplay(true),
+            Ok(Some(wait)) => self.catch_up_later(since, wait),
+            Err(_) => {}
         }
+    }
+
+    /// Draws where the sidebar stopped, if nothing did `since`.
+    fn catch_up_later(self: &Rc<Self>, since: Instant, wait: Duration) {
+        let inner = Rc::downgrade(self);
+        self.cx
+            .spawn(async move |cx| {
+                // The next step of the sidebar comes before.
+                let pause = (wait + SPARE * 2).saturating_sub(since.elapsed());
+                cx.background_executor().timer(pause).await;
+                if let Some(inner) = inner.upgrade()
+                    && inner.drew.get().is_some_and(|(it, _)| it == since)
+                {
+                    inner.keep_up();
+                }
+            })
+            .detach();
     }
 
     /// Where the parts are while the sidebar goes or comes.
@@ -393,6 +457,11 @@ impl Inner {
             sidebar: if is_whole { self.to.get() } else { content },
             content,
         }
+    }
+
+    /// Whether the system takes another width.
+    fn takes(&self) -> bool {
+        self.began.get().is_none_or(|it| it.elapsed() > TAKES)
     }
 
     /// Whether the sidebar came to the end of its way.
@@ -434,9 +503,17 @@ impl Inner {
             if wanted.still {
                 built.item.setCollapsed(wanted.shut);
             } else {
+                let (edge, was_moving) = (built.edge(), self.moves.get().is_some());
                 self.moves.set(Some(Instant::now()));
-                self.from.set(built.edge());
+                self.began.set(self.moves.get());
+                self.from.set(edge);
                 self.to.set(if wanted.shut { 0. } else { wanted.width });
+                match wanted.shut {
+                    // It is as wide as before if it had yet to come.
+                    true if was_moving => {}
+                    true => self.whole.set(edge),
+                    false => self.whole.set(wanted.width),
+                }
                 if !wanted.shut {
                     // The system forgets the width if it was hidden on its way,
                     // and does not know of another one.
@@ -445,13 +522,19 @@ impl Inner {
                 }
                 built.controller.slide();
                 // It may have put some of it in its place at once.
-                self.keep_up();
+                self.draw();
                 self.end_later();
             }
         }
         if self.moves.get().is_none() {
-            built.keep(wanted.least, MOST);
-            if !wanted.shut && built.edge() != wanted.width {
+            // Otherwise there is another turn at the end.
+            let takes = self.takes();
+            if takes {
+                built.keep(wanted.least, MOST);
+                // It may go back to a width from before.
+                built.controller.view().layoutSubtreeIfNeeded();
+            }
+            if takes && !wanted.shut && built.edge() != wanted.width {
                 built.set_width(wanted.width);
             }
             let off = built.off(wanted.width, wanted.shut);
@@ -461,6 +544,19 @@ impl Inner {
             let _ = self.cx.clone().update(|window, _| window.refresh());
         }
     }
+}
+
+/// How long the toolkit waits between two pictures of this window, if not only
+/// for the screen.
+fn least_pause(window: &Window, cx: &App) -> Option<Duration> {
+    if !window.is_window_active() || cx.power_mode() == PowerMode::LowPower {
+        return Some(SELDOM);
+    }
+    let is_hot = matches!(
+        cx.thermal_state(),
+        ThermalState::Serious | ThermalState::Critical
+    );
+    is_hot.then_some(HOT)
 }
 
 impl Built {
