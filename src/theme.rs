@@ -467,6 +467,44 @@ fn first_of(names: &[&'static str], installed: &[String]) -> SharedString {
     SharedString::from(*found.unwrap_or(&names[names.len() - 1]))
 }
 
+// With both features the other one is used.
+#[cfg(all(
+    feature = "pretendard",
+    feature = "pretendard-std",
+    not(target_os = "macos")
+))]
+use gpui_lamina_pretendard_std as _;
+
+/// The family of the font that a feature of the crate brings, once it is there.
+struct Brought(&'static str);
+
+impl Global for Brought {}
+
+/// Its family and its file. macOS keeps the font of the system.
+fn brought() -> Option<(&'static str, &'static [u8])> {
+    cfg_select! {
+        target_os = "macos" => None,
+        feature = "pretendard" => {
+            Some((gpui_lamina_pretendard::FAMILY, gpui_lamina_pretendard::FILE))
+        }
+        feature = "pretendard-std" => {
+            Some((gpui_lamina_pretendard_std::FAMILY, gpui_lamina_pretendard_std::FILE))
+        }
+        _ => None,
+    }
+}
+
+/// Gives the app the font of a feature. Without it the app has that of the system.
+pub(crate) fn bring_font(cx: &mut App) {
+    let Some((family, file)) = brought().filter(|_| !cx.has_global::<Brought>()) else {
+        return;
+    };
+    match cx.text_system().add_fonts(vec![file.into()]) {
+        Ok(()) => cx.set_global(Brought(family)),
+        Err(error) => log::warn!("no font {family}: {error:#}"),
+    }
+}
+
 impl Theme {
     fn new(mode: Mode, cx: &App) -> Self {
         let look = cx.try_global::<Look>().copied().unwrap_or_default();
@@ -484,6 +522,9 @@ impl Theme {
             theme.mono = first_of(&["Cascadia Mono", "Consolas"], &installed);
         } else if !cfg!(target_os = "macos") {
             theme.find_fonts(&cx.text_system().all_font_names());
+        }
+        if let Some(font) = cx.try_global::<Brought>() {
+            theme.font = font.0.into();
         }
         theme
     }

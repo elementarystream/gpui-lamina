@@ -2820,6 +2820,8 @@ dependencies = [
  "block2 0.6.2",
  "gpui-fast",
  "gpui-kit",
+ "gpui-lamina-pretendard",
+ "gpui-lamina-pretendard-std",
  "image",
  "log",
  "objc2 0.6.5",
@@ -2832,6 +2834,18 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "gpui-lamina-pretendard"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc75eb0e24f7fbc93d99d27ab9232b583d221ad7b46d072a0ecf90d1945411eb"
+
+[[package]]
+name = "gpui-lamina-pretendard-std"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68489d890a8c169af464206267f17cc55381c8803a58147edf0eaa32873136f9"
 
 [[package]]
 name = "gpui-macros"
