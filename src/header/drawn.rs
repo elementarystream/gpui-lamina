@@ -194,12 +194,22 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     };
     let lights = mac && !window.is_fullscreen() && beside.is_none();
     let start = beside.unwrap_or(if lights { LIGHTS } else { EDGE });
+    // The text of a title is in line, and not what lights under the pointer. At
+    // the edge of the window that has to stay in it.
+    let own = match lights || has_leading {
+        true => TITLE_PADDING,
+        false => 0.,
+    };
+    let begins = match &header.title {
+        Some(title) if !title.centered => start + TITLE_PADDING - own,
+        _ => start,
+    };
     let search = header
         .search
         .take()
-        .map(|it| slot(it, &header, start, spots, window, cx));
+        .map(|it| slot(it, &header, begins, spots, window, cx));
     let after = search.as_ref().map(|it| it.width);
-    let hidden = hidden(&mut header, start, after, spots, window, cx);
+    let hidden = hidden(&mut header, begins, after, spots, window, cx);
     let ids = hidden.iter().flatten().map(|it| it.id.clone());
     *spots.behind.borrow_mut() = ids.collect();
     let is_full = !hidden.is_empty();
@@ -243,19 +253,12 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let middle = header.middle.map(|it| it.draw(&look, window, cx));
     let segments = header.segments.map(|it| it.draw(&look, window, cx));
     let title = header.title.map(|it| {
-        title(it, disabled, spots, &p, window, cx)
-            // Its text is in line, and not what lights under the pointer.
-            .when(!is_centered, |it| {
-                let own = if lights || has_leading {
-                    TITLE_PADDING
-                } else {
-                    0.
-                };
-                // There is a gap before it also without buttons.
-                let is_first = has_middle && !has_leading;
-                it.ml(px(-own - if has_leading || is_first { 0. } else { APART }))
-                    .mr(px(-TITLE_PADDING))
-            })
+        title(it, disabled, spots, &p, window, cx).when(!is_centered, |it| {
+            // There is a gap before it also without buttons.
+            let is_first = has_middle && !has_leading;
+            it.ml(px(-own - if has_leading || is_first { 0. } else { APART }))
+                .mr(px(-TITLE_PADDING))
+        })
     });
     let has_title = title.is_some();
     let has_groups = !header.groups.is_empty() || segments.is_some();

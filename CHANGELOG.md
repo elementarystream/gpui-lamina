@@ -22,6 +22,10 @@ What changes for the apps that use this crate, and for the people who use those 
 
 - On macOS, a disabled button in a `Capsule` is fainter in a window that is not active, as in a toolbar of the system.
 
+### Fixed
+
+- On Linux and Windows, the title of a `Header` is no longer cut off at some widths of the window.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

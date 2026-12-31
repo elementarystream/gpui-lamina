@@ -643,6 +643,7 @@ fn settle(window: &mut Window, cx: &mut App) {
 
 /// Opens headers of many widths, `kind` as for [`narrow`].
 fn sweep(cx: &mut TestAppContext, kind: (bool, bool)) {
+    let mut title = None;
     for number in 0..100_u8 {
         let width = 250. + 7. * f32::from(number);
         let (window, _) = narrow(cx, width, &[("one", 3), ("two", 1)], kind);
@@ -663,6 +664,13 @@ fn sweep(cx: &mut TestAppContext, kind: (bool, bool)) {
                 if let Some(it) = window.try_find(id) {
                     let right = it.bounds().right();
                     assert!(right <= px(width - 7.), "{id} to {right} at {width}");
+                    if id == "header-title" {
+                        let own = it.bounds().size.width;
+                        let whole = *title.get_or_insert(own);
+                        // Widths are not exact.
+                        let is_whole = (own - whole).abs() <= px(1.);
+                        assert!(is_whole || kind.1, "a cut title at {width}");
+                    }
                 }
             }
             window.remove_window();
@@ -974,6 +982,7 @@ fn segments_of_a_header_are_pressed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    let mut title = None;
     for number in 0..100_u8 {
         let width = 200. + 7. * f32::from(number);
         let (window, _) = timed(cx, width);
@@ -990,6 +999,11 @@ fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
                 assert!(place.left() >= end, "{id} over another one at {width}");
                 end = place.right();
                 assert!(end <= px(width - 7.), "{id} to {end} at {width}");
+                if id == "header-title" {
+                    let whole = *title.get_or_insert(place.size.width);
+                    let is_whole = (place.size.width - whole).abs() <= px(1.);
+                    assert!(is_whole, "a cut title at {width}");
+                }
             }
             window.remove_window();
         })
