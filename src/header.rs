@@ -5,9 +5,14 @@
 //! `LAMINA_HEADER=drawn` or [`crate::draw_all`] chooses the second one on every
 //! system.
 //!
-//! The window needs the title bar of [`Header::title_bar`], and the header
-//! goes to the top of its contents.
+//! The window needs the title bar of [`Header::title_bar`] and the decorations
+//! of [`Header::decorations`], and the header goes to the top of its contents.
+//! On Windows and Linux it takes the place of the title bar of the system, and
+//! has the buttons of the window as that system draws them. To see those on a
+//! Mac, `LAMINA_BUTTONS` can be `windows`, `windows10` or `gnome` for a drawn
+//! header.
 
+pub(crate) mod buttons;
 mod drawn;
 mod panel;
 mod parts;
@@ -23,7 +28,8 @@ use crate::progress::Ring;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, div, point, px,
+    RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, WindowDecorations, div, point,
+    px,
 };
 use panel::Open;
 pub(crate) use panel::PanelSpot;
@@ -45,8 +51,6 @@ pub(crate) enum Start {
     /// At the edge of the window.
     #[default]
     Window,
-    /// Beside a drawn sidebar, that far from its own edge.
-    Drawn(f32),
     /// Beside a sidebar of the system, with what its button says.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     Beside(platform::split::Pane, Option<SharedString>),
@@ -75,6 +79,8 @@ pub fn is_native() -> bool {
 pub(crate) struct Opens {
     pub menu: Option<Rc<Vec<Entry>>>,
     pub click: Option<Act>,
+    /// Whether what a press shows and hides is there, for a screen reader.
+    pub shown: Option<bool>,
 }
 
 impl Opens {
@@ -367,15 +373,40 @@ impl Header {
         }
     }
 
-    /// The title bar of a window with a header.
+    /// The title bar of a window with a header. Windows shows none then, so a
+    /// window with it needs a header.
     pub fn title_bar(title: impl Into<SharedString>) -> TitlebarOptions {
         let mac = cfg!(target_os = "macos");
         TitlebarOptions {
             title: Some(title.into()),
-            appears_transparent: mac,
+            appears_transparent: mac || cfg!(target_os = "windows"),
             // The system places them by its own header.
-            traffic_light_position: (mac && !is_native()).then(|| point(px(19.), px(19.))),
+            traffic_light_position: (mac && !is_native()).then(|| match buttons::is_tried() {
+                // Those of another system are there.
+                true => point(px(-200.), px(19.)),
+                false => point(px(19.), px(19.)),
+            }),
         }
+    }
+
+    /// What a window with a header asks of the desktop on Linux, for the
+    /// `window_decorations` of its options: that the header takes the place of
+    /// the title bar. The toolkit draws the edge and the shadow of the window
+    /// then. A desktop that draws a title bar all the same has its own buttons
+    /// in it, and the header has none.
+    pub fn decorations() -> Option<WindowDecorations> {
+        cfg!(target_os = "linux").then_some(WindowDecorations::Client)
+    }
+
+    /// Asks before the window closes, and whether it may. An app calls this in
+    /// place of `Window::on_window_should_close`, of which the button of a drawn
+    /// header knows nothing on Linux.
+    pub fn on_should_close(
+        window: &Window,
+        cx: &mut App,
+        ask: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) {
+        buttons::ask(window, cx, Rc::new(ask));
     }
 
     /// The title bar of a window whose header has [`Self::tabs`].
@@ -383,7 +414,7 @@ impl Header {
         let mut bar = Self::title_bar(title);
         bar.traffic_light_position = bar
             .traffic_light_position
-            .map(|_| point(px(LIGHTS_WITH_TABS), px(LIGHTS_WITH_TABS)));
+            .map(|it| point(it.x.min(px(LIGHTS_WITH_TABS)), px(LIGHTS_WITH_TABS)));
         bar
     }
 

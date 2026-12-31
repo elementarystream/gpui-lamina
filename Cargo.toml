@@ -1,7 +1,7 @@
 [package]
 name = "gpui-lamina"
 description = "Controls, colours, icons and menus of a desktop window, drawn with GPUI."
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -9,6 +9,13 @@ repository = "https://github.com/elementarystream/gpui-lamina"
 keywords = ["gpui", "gui", "ui", "components", "macos"]
 categories = ["gui"]
 exclude = ["/.github/"]
+
+[features]
+# The font of the app on Windows and Linux, in place of that of the system. macOS
+# keeps its own. With both, the first one is used.
+pretendard = ["dep:gpui-lamina-pretendard"]
+# Without Korean, and small.
+pretendard-std = ["dep:gpui-lamina-pretendard-std"]
 
 [dependencies]
 # An app has to use the same versions, since GPUI may be in a program once.
@@ -31,6 +38,14 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-handle = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui-lamina-pretendard = { version = "0.1", optional = true }
+gpui-lamina-pretendard-std = { version = "0.1", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

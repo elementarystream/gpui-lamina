@@ -4,13 +4,16 @@
 
 use crate::around;
 use crate::theme::{Palette, theme};
+use gpui_kit::base::GlobalState;
+use gpui_kit::component::{window_corner_radii, window_paddings};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
-    FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
-    Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _, PathBuilder,
-    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, WeakFocusHandle,
-    Window, black, canvas, div, hsla, point, px, transparent_black, white,
+    App, Bounds, BoxShadow, ContentMask, Corners, Decorations, Div, Edges, ElementId, FocusHandle,
+    Font, FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _,
+    IntoElement, Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
+    WeakFocusHandle, Window, WindowControlArea, black, canvas, div, hsla, point, px,
+    transparent_black, white,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -186,16 +189,76 @@ pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
     }
 }
 
-/// Lets a press on what is at the top of a window move that. The system does so
-/// only with its own title bar.
-pub(crate) fn window_drag(row: Div) -> Div {
-    let held = Rc::new(Cell::new(false));
+/// Where the contents of the window are, for an app that lays something out by
+/// the size of the window. On Linux the toolkit can draw the edge and the shadow
+/// of a window, and those count in `Window::viewport_size`.
+pub fn window_area(window: &Window) -> Bounds<Pixels> {
+    let round = window_paddings(window);
+    let room = window.viewport_size();
+    Bounds::from_corners(
+        point(round.left, round.top),
+        point(room.width - round.right, room.height - round.bottom),
+    )
+}
+
+/// Lays `it`, which is `deferred`, over the window from `top` on, with the line
+/// that the toolkit draws round the window on Linux, and in the corners of that.
+pub(crate) fn over_frame(it: Div, top: Pixels, window: &Window, cx: &App) -> Div {
+    let round = window_corner_radii(window, cx);
+    // There is no such line at an edge that touches another window or the screen.
+    let line = |is_free: bool| px(if is_free { -1. } else { 0. });
+    let line = match window.window_decorations() {
+        Decorations::Client { tiling } => Edges {
+            top: line(!tiling.top),
+            right: line(!tiling.right),
+            bottom: line(!tiling.bottom),
+            left: line(!tiling.left),
+        },
+        Decorations::Server => Edges::default(),
+    };
+    it.top(top + line.top)
+        .right(line.right)
+        .bottom(line.bottom)
+        .left(line.left)
+        .rounded_tl(round.top_left)
+        .rounded_tr(round.top_right)
+        .rounded_bl(round.bottom_left)
+        .rounded_br(round.bottom_right)
+}
+
+/// Lets a press on what is at the top of a window move that, and the rest that
+/// a title bar does. The system does so only with its own one.
+pub(crate) fn window_drag(row: Div, window: &mut Window, cx: &mut App) -> Div {
+    if cfg!(target_os = "windows") {
+        // It is one for the system, but for what is over it.
+        let row = row.window_control_area(WindowControlArea::Drag);
+        let row = row.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            GlobalState::suppress_text_selection(cx);
+        });
+        #[cfg(target_os = "windows")]
+        let row = row.on_mouse_up(MouseButton::Right, |_, window, cx| {
+            cx.stop_propagation();
+            crate::platform::window_menu::open(window, cx);
+        });
+        return row;
+    }
+    // The window may be drawn again between the press and the first move.
+    let held = window.use_keyed_state("window-drag", cx, |_, _| Rc::new(Cell::new(false)));
+    let held = held.read(cx).clone();
     let moved = held.clone();
-    row.on_mouse_down(MouseButton::Left, move |event, window, _| {
+    row.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        GlobalState::suppress_text_selection(cx);
         match event.click_count {
-            2 => window.titlebar_double_click(),
+            2 if cfg!(target_os = "macos") => window.titlebar_double_click(),
+            2 if window.is_resizable() => window.zoom_window(),
+            2 => {}
             _ => held.set(true),
         }
+    })
+    .when(cfg!(target_os = "linux"), |it| {
+        it.on_mouse_down(MouseButton::Right, |event, window, _| {
+            window.show_window_menu(event.position);
+        })
     })
     .on_mouse_move(move |event, window, _| {
         if moved.take() && event.dragging() {

@@ -171,7 +171,8 @@ pub(super) fn drawn(
         }
     };
     let look = open.stage.look(Kind::Popover, window, cx);
-    let body = body(panel, open, leaves, window.viewport_size().height, cx);
+    let height = control::window_area(window).size.height;
+    let body = body(panel, open, leaves, height, cx);
     let (child, frame) = framed(body, look, &p);
     let layer = Layer {
         child,
@@ -181,7 +182,7 @@ pub(super) fn drawn(
         look,
         place: Box::new(move |_, size, window, _| {
             let button = spots.of(&id)?;
-            Some(under(button, size, window.viewport_size()))
+            Some(under(button, size, control::window_area(window)))
         }),
         painted: Box::new(|| {}),
         arrow: Arrow::new(&p),
@@ -222,7 +223,8 @@ pub(super) fn native(
         }
         None => Look::STILL,
     };
-    let body = body(panel, open, leaves, window.viewport_size().height, cx);
+    let height = control::window_area(window).size.height;
+    let body = body(panel, open, leaves, height, cx);
     let layer = Layer {
         child: div().opacity(look.opacity).child(body).into_any_element(),
         place: Box::new(move |_, size, _, _| placed.panel(size)),
@@ -242,12 +244,13 @@ pub(super) fn native(
 
 /// The place of a panel under a button: with its middle below that of the
 /// button, as far as the window has room.
-fn under(button: Bounds<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> PanelSpot {
+fn under(button: Bounds<Pixels>, panel: Size<Pixels>, window: Bounds<Pixels>) -> PanelSpot {
     let middle = button.center();
-    let (left, arrow) = beside(middle.x, panel.width, window.width);
+    let from = window.left();
+    let (left, arrow) = beside(middle.x - from, panel.width, window.size.width);
     PanelSpot {
-        origin: point(left, middle.y + px(HEIGHT / 2. + GAP)),
-        arrow: Some(arrow),
+        origin: point(from + left, middle.y + px(HEIGHT / 2. + GAP)),
+        arrow: Some(from + arrow),
         is_above: false,
     }
 }
@@ -259,7 +262,8 @@ mod tests {
 
     fn place(x: f32) -> (f32, f32, f32) {
         let button = Bounds::new(point(px(x - 17.), px(9.)), size(px(34.), px(34.)));
-        let spot = under(button, size(px(300.), px(200.)), size(px(1000.), px(600.)));
+        let window = Bounds::new(Default::default(), size(px(1000.), px(600.)));
+        let spot = under(button, size(px(300.), px(200.)), window);
         let arrow = spot.arrow.unwrap();
         (spot.origin.x.into(), spot.origin.y.into(), arrow.into())
     }

@@ -10,7 +10,7 @@ use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
     App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, Styled as _, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, rgb, white,
+    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, px, rgb, white,
 };
 use std::collections::HashSet;
 
@@ -440,6 +440,11 @@ impl Look {
 /// Changes the colours of the app and redraws its windows.
 pub fn set_look(look: Look, cx: &mut App) {
     cx.set_global(look);
+    again(cx);
+}
+
+/// Makes the theme anew, if there is one, after a choice of the app.
+fn again(cx: &mut App) {
     if let Some(theme) = cx.try_global::<Theme>() {
         let theme = Theme::new(theme.mode, cx);
         install(theme, cx);
@@ -467,6 +472,76 @@ fn first_of(names: &[&'static str], installed: &[String]) -> SharedString {
     SharedString::from(*found.unwrap_or(&names[names.len() - 1]))
 }
 
+// With both features the other one is used.
+#[cfg(all(
+    feature = "pretendard",
+    feature = "pretendard-std",
+    not(target_os = "macos")
+))]
+use gpui_lamina_pretendard_std as _;
+
+/// The family of the font that a feature of the crate brings, once it is there.
+struct Brought(&'static str);
+
+impl Global for Brought {}
+
+/// Its family and its file. macOS keeps the font of the system.
+fn brought() -> Option<(&'static str, &'static [u8])> {
+    cfg_select! {
+        target_os = "macos" => None,
+        feature = "pretendard" => {
+            Some((gpui_lamina_pretendard::FAMILY, gpui_lamina_pretendard::FILE))
+        }
+        feature = "pretendard-std" => {
+            Some((gpui_lamina_pretendard_std::FAMILY, gpui_lamina_pretendard_std::FILE))
+        }
+        _ => None,
+    }
+}
+
+/// Gives the app the font of a feature. Without it the app has that of the system.
+pub(crate) fn bring_font(cx: &mut App) {
+    let Some((family, file)) = brought().filter(|_| !cx.has_global::<Brought>()) else {
+        return;
+    };
+    match cx.text_system().add_fonts(vec![file.into()]) {
+        Ok(()) => cx.set_global(Brought(family)),
+        Err(error) => log::warn!("no font {family}: {error:#}"),
+    }
+}
+
+/// The font that an app chose, if there is one of that name.
+struct Chosen(Option<SharedString>);
+
+impl Global for Chosen {}
+
+/// Gives the app the font `family` in place of that of the system and of a
+/// feature of the crate, and redraws its windows. The computer has to have it,
+/// or the app has added it with `add_fonts`. If not, the app has the font that
+/// it would have without this. The system chooses one for the letters that
+/// `family` lacks.
+pub fn set_font(family: impl Into<SharedString>, cx: &mut App) {
+    let family = family.into();
+    let is_there = has_font(&family, cx);
+    if !is_there {
+        log::warn!("no font {family}");
+    }
+    cx.set_global(Chosen(is_there.then_some(family)));
+    again(cx);
+}
+
+fn has_font(family: &SharedString, cx: &App) -> bool {
+    let fonts = cx.text_system();
+    if fonts.all_font_names().iter().any(|it| **it == **family) {
+        return true;
+    }
+    // Windows lists them by their names in its own language only, but finds them by
+    // the others, too. What it does not find becomes a font of another family.
+    let id = fonts.resolve_font(&gpui_kit::font(family.clone()));
+    let found = fonts.get_font_for_id(id);
+    found.is_some_and(|it| it.family == *family)
+}
+
 impl Theme {
     fn new(mode: Mode, cx: &App) -> Self {
         let look = cx.try_global::<Look>().copied().unwrap_or_default();
@@ -484,6 +559,12 @@ impl Theme {
             theme.mono = first_of(&["Cascadia Mono", "Consolas"], &installed);
         } else if !cfg!(target_os = "macos") {
             theme.find_fonts(&cx.text_system().all_font_names());
+        }
+        if let Some(font) = cx.try_global::<Brought>() {
+            theme.font = font.0.into();
+        }
+        if let Some(Chosen(Some(font))) = cx.try_global() {
+            theme.font = font.clone();
         }
         theme
     }
@@ -580,6 +661,16 @@ fn install(theme: Theme, cx: &mut App) {
     };
     kit.font_family = theme.font.clone();
     kit.mono_font_family = theme.mono.clone();
+    // Where the toolkit draws the frame of a window, as GNOME does.
+    if cfg!(target_os = "linux") {
+        if kit.window_radius == px(0.) {
+            kit.window_radius = px(15.);
+        }
+        // It has no line round a light window.
+        if theme.mode == Mode::Light {
+            kit.window_border = theme.palette.bg;
+        }
+    }
     cx.set_global(theme);
 }
 
@@ -723,6 +814,24 @@ mod tests {
             first_of(&["Inter", "DejaVu Sans"], &installed),
             "DejaVu Sans"
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_app_chooses_its_font(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            // There are no fonts in a test.
+            cx.set_global(Chosen(Some("Segoe UI".into())));
+            again(cx);
+            assert_eq!(theme(cx).font, "Segoe UI");
+            let other = match theme(cx).mode {
+                Mode::Light => Mode::Dark,
+                Mode::Dark => Mode::Light,
+            };
+            install(Theme::new(other, cx), cx);
+            assert_eq!(theme(cx).font, "Segoe UI");
+            assert_eq!(KitTheme::global(cx).font_family, "Segoe UI");
+        });
     }
 
     #[test]

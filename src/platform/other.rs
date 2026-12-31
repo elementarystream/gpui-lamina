@@ -4,6 +4,8 @@ pub(crate) mod menu;
 pub(crate) mod sheet;
 pub(crate) mod split;
 pub(crate) mod symbol;
+#[cfg(target_os = "windows")]
+pub(crate) mod window_menu;
 
 use crate::words::MenuBarWords;
 use gpui_kit::Rgba;

@@ -91,7 +91,7 @@ impl HeaderSegments {
         let mut button = HeaderButton::text(self.id, self.label);
         button.opens = Opens {
             menu: Some(Rc::new(entries.collect())),
-            click: None,
+            ..Opens::default()
         };
         button
     }

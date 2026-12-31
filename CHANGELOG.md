@@ -4,6 +4,28 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### Added
+
+- `Header` has the buttons of the window on Windows and Linux, as Windows 10, Windows 11 and GNOME draw them, in place of the title bar of the system. On Linux a window needs `Header::decorations()` in the `window_decorations` of its options for that, and an app that asks before a window closes does it with `Header::on_should_close`.
+- `Split::card`, `sidebar_room` and `header_room`, and `window_area`: the measures for an app that lays its contents out by numbers, so that it has no cases for each system.
+- `Split::keys` for the tooltip of the button that hides the sidebar, and `usual_width`, which a double click on the edge gives back.
+- `set_font` gives an app another font that the computer has, such as Segoe UI on a Korean Windows.
+- The features `pretendard` and `pretendard-std` give an app that font on Windows and Linux. An app with one of them must ship its license.
+- `Words`: `maximize` and `restore`.
+
+### Changed
+
+- `Split`: where GPUI draws it (Windows, Linux and macOS before 26), the header goes over the whole width of the window, and the sidebar is below it. Nothing in the header moves any more when the sidebar goes.
+- `Header::title_bar` hides the title bar of Windows, so a window that has it needs a `Header`.
+- On Linux the frame of a window has the corners of GNOME, and no line round a light window.
+
+### Fixed
+
+- On Linux panels, menus and alerts keep inside a window whose shadow the app draws.
+- The second line of a `ListRow` is no longer cut at the bottom with the font of a Korean Windows.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added
@@ -83,7 +105,8 @@ What changes for the apps that use this crate, and for the people who use those 
 
 First release.
 
-[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.1...next
+[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.0...next
+[0.4.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.1.1...v0.2.0

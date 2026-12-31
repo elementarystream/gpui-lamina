@@ -4,8 +4,9 @@
 
 use crate::around::{Around, Within};
 use crate::baseline::Line;
-use crate::control::{self, Float, cancels};
+use crate::control::{self, Float, cancels, over_frame};
 use crate::drawn::is_drawn;
+use crate::header::buttons::over_veil;
 use crate::motion::{Kind, Look, Stage};
 use crate::platform;
 use crate::platform::header::Dim;
@@ -607,17 +608,19 @@ pub(crate) fn veil(
         dim.as_ref().map(|it| it.show(strength, p.scrim))
     });
     let covered = covered.unwrap_or_default();
-    let cloth = || div().absolute().bg(p.scrim.opacity(strength));
+    let part = || div().absolute().bg(p.scrim.opacity(strength));
+    let cloth = over_frame(part(), covered.height, window, cx);
     let veil = blind()
         .flex()
         .items_center()
         .justify_center()
         .p(px(MARGIN))
-        .child(cloth().top(covered.height).left_0().right_0().bottom_0())
+        .child(cloth)
         .children(covered.holes.into_iter().map(|it| {
-            let place = cloth().left(it.left()).top(it.top());
+            let place = part().left(it.left()).top(it.top());
             place.w(it.size.width).h(it.size.height)
         }))
+        .children(over_veil(window, cx))
         .child(sheet);
     deferred(veil).with_priority(1)
 }

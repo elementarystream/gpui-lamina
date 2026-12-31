@@ -838,6 +838,7 @@ impl Preferences {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(Header::title_bar_with_tabs("Preferences")),
+            window_decorations: Header::decorations(),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |_, cx| {
@@ -880,6 +881,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(Header::title_bar("Gallery")),
+            window_decorations: Header::decorations(),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

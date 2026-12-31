@@ -812,6 +812,8 @@ impl Render for Divided {
             split
                 .width(self.width)
                 .limits(150., 300.)
+                .usual_width(220.)
+                .keys("Ctrl+B")
                 .shut(self.is_shut)
                 .on_resize(cx.processor(|this: &mut Self, width, _, cx| {
                     this.width = width;
@@ -823,6 +825,26 @@ impl Render for Divided {
                 })),
         )
     }
+}
+
+/// The second press of two at one place.
+fn double_click(id: &'static str, window: &mut Window, cx: &mut App) {
+    let position = window.find(id).bounds().center();
+    let (button, click_count) = (MouseButton::Left, 2);
+    let press = MouseDownEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    let end = MouseUpEvent {
+        button,
+        position,
+        click_count,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseUp(end), cx);
 }
 
 /// Drags from one place to others, and lets go there.
@@ -881,10 +903,30 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         let left = |window: &Window| window.find("in-content").bounds().left();
         assert_eq!(left(window), px(200.));
         assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
+        // Both parts are below the header, which goes over the whole width.
+        // Up to the buttons of the window, where the header has them.
+        let most = window.try_find("window-minimize");
+        let most = most.map_or(800., |it| it.bounds().left().into());
+        assert_eq!(Split::header_room(200., false, window, cx), most);
+        assert_eq!(Split::sidebar_room(200.), 199.);
+        assert!(Split::card(false).is_flush());
+        let top = |window: &Window, id: &'static str| window.find(id).bounds().top();
+        assert_eq!(top(window, "in-sidebar"), px(60.));
+        assert_eq!(top(window, "in-content"), px(52.));
+        let title = window.find("header-title").bounds();
         // It is held beside its middle, and follows the pointer all the same.
         drag(202., &[230., 262.], window, cx);
         assert_eq!((page.read(cx).width, left(window)), (260., px(260.)));
         drag(260., &[400., 600.], window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        // A double click gives it its usual width back, and one click nothing.
+        window.click("split-edge", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        double_click("split-edge", window, cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).width, 220.);
+        drag(220., &[250., 300.], window, cx);
         assert_eq!(page.read(cx).width, 300.);
         // One drag can shut it and open it again.
         drag(300., &[200., 60.], window, cx);
@@ -893,7 +935,8 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         assert_eq!(left(window), px(0.));
         let toggle = window.find("sidebar-toggle");
         assert_eq!(toggle.label(), Some("Show Sidebar"));
-        assert!(toggle.bounds().right() < window.find("header-title").bounds().left());
+        assert!(toggle.bounds().right() < title.left());
+        assert_eq!(window.find("header-title").bounds(), title);
         window.click("sidebar-toggle", cx);
         settle(window, cx);
         assert_eq!(left(window), px(300.));
@@ -998,7 +1041,9 @@ fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
                 let place = it.bounds();
                 assert!(place.left() >= end, "{id} over another one at {width}");
                 end = place.right();
-                assert!(end <= px(width - 7.), "{id} to {end} at {width}");
+                let close = window.try_find("window-minimize");
+                let most = close.map_or(px(width), |it| it.bounds().left());
+                assert!(end <= most - px(7.), "{id} to {end} at {width}");
                 if id == "header-title" {
                     let whole = *title.get_or_insert(place.size.width);
                     let is_whole = (place.size.width - whole).abs() <= px(1.);
@@ -1431,7 +1476,7 @@ fn a_screen_reader_says_what_stands_beside_the_pointer(cx: &mut TestAppContext) 
             })
             .collect();
         said.sort_unstable();
-        let expected = [
+        let mut expected = vec![
             ("Add", Some("Add a file")),
             ("Close", None),
             ("Keep", Some("For a day")),
@@ -1446,6 +1491,11 @@ fn a_screen_reader_says_what_stands_beside_the_pointer(cx: &mut TestAppContext) 
             ("Two", None),
             ("Two", None),
         ];
+        // Where the header has the buttons of the window.
+        if window.try_find("window-close").is_some() {
+            expected.extend(["Close", "Maximize", "Minimize"].map(|it| (it, None)));
+            expected.sort_unstable();
+        }
         assert_eq!(said, expected);
     })
     .unwrap();

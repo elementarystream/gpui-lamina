@@ -92,6 +92,7 @@ fn main() {
         gpui_lamina::init(cx);
         let options = WindowOptions {
             titlebar: Some(Header::title_bar("Own Look")),
+            window_decorations: Header::decorations(),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Example { is_on: true })).detach();

@@ -382,7 +382,7 @@ impl Alert {
                 }
             })
             .w(scaled(shape.width))
-            .max_h(window.viewport_size().height - px(2. * MARGIN))
+            .max_h(control::window_area(window).size.height - px(2. * MARGIN))
             .flex()
             .flex_col()
             .gap(scaled(EDGE))

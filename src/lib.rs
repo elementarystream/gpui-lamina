@@ -7,6 +7,31 @@
 //! An app calls [`init`] once and serves [`icons::Icons`] as its assets. It
 //! brings its own colours with [`set_look`] and its own icons with [`Glyph`].
 //!
+//! # The font
+//!
+//! The font is that of the system. An app names another one that the computer has
+//! with [`set_font`], such as Segoe UI, which Windows does not have as its own
+//! in every language:
+//!
+//! ```no_run
+//! # fn start(cx: &mut gpui_kit::App) {
+//! gpui_lamina::init(cx);
+//! if cfg!(windows) {
+//!     gpui_lamina::set_font("Segoe UI", cx);
+//! }
+//! # }
+//! ```
+//!
+//! A feature of the crate brings one to an app on Windows and Linux; macOS keeps
+//! its own:
+//!
+//! - `pretendard`: Pretendard, also with Korean. It makes the app 6.7 MB larger.
+//! - `pretendard-std`: Pretendard Std, for an app without Korean, 0.9 MB. A
+//!   letter that it lacks comes from a font of the system.
+//!
+//! An app with one of them must ship the license of the font, which is
+//! `LICENSE-PRETENDARD` in the crate of the font.
+//!
 //! # UI tests of an app
 //!
 //! With the feature `test-support` of `gpui-kit`, a test finds each control by
@@ -82,7 +107,7 @@ use gpui as _;
 pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
-pub use control::{TabStops, set_tab_stops, tabs_to_all};
+pub use control::{TabStops, set_tab_stops, tabs_to_all, window_area};
 pub use drawn::draw_all;
 pub use figure::{Figure, Share};
 pub use form::{
@@ -107,11 +132,11 @@ pub use sheet::Sheet;
 pub use sign::{Badge, StatusDot, Tone};
 pub use slider::Slider;
 pub use spinner::{Spinner, spinner};
-pub use split::Split;
+pub use split::{Card, Split};
 pub use switch::{PathField, Switch};
 pub use table::Table;
 pub use text::{Tooltip, section_label};
-pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
+pub use theme::{Look, Mode, Palette, Theme, palette, set_font, set_look, theme};
 pub use window_controls::WindowControls;
 pub use window_frames::WindowFrames;
 pub use words::{Words, set_words};
@@ -119,5 +144,6 @@ pub use words::{Words, set_words};
 /// Prepares the toolkit and the theme. Call it before a window opens.
 pub fn init(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
+    theme::bring_font(cx);
     theme::follow(cx.window_appearance(), cx);
 }

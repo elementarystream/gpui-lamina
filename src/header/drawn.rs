@@ -1,7 +1,8 @@
 //! The header that GPUI draws, with the measures of the system's on macOS 26.
 
+use super::buttons::{self, Buttons};
 use super::{
-    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, Start, TABS_HEIGHT, TITLE, Tabs,
+    HEIGHT, Header, HeaderButton, HeaderSearch, HeaderTitle, Opens, TABS_HEIGHT, TITLE, Tabs,
 };
 use crate::capsule::{self, BUTTON, Face};
 use crate::control::{self, focus_ring, glass, glass_shadow, window_drag};
@@ -178,25 +179,24 @@ pub(super) struct Look<'a> {
 
 impl Look<'_> {
     pub fn capsule(&self, window: &Window) -> Div {
-        glass(div(), self.palette, window).child(self.marks.mark())
+        let capsule = glass(div(), self.palette, window).occlude();
+        capsule.child(self.marks.mark())
     }
 }
 
 pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &mut App) -> Div {
     let p = palette(cx);
     let marks = Capsules::default();
-    let mac = cfg!(target_os = "macos");
     let disabled = header.disabled;
     let has_leading = !header.leading.is_empty();
-    let beside = match header.start {
-        Start::Drawn(start) => Some(start),
-        _ => None,
-    };
-    let lights = mac && !window.is_fullscreen() && beside.is_none();
-    let start = beside.unwrap_or(if lights { LIGHTS } else { EDGE });
+    let own_buttons = Buttons::of(window, cx);
+    let (left, right) = own_buttons.as_ref().map_or((0., 0.), Buttons::widths);
+    let moves = moves_window(&own_buttons);
+    let lights = cfg!(target_os = "macos") && !window.is_fullscreen() && own_buttons.is_none();
+    let start = if lights { LIGHTS } else { EDGE };
     // The text of a title is in line, and not what lights under the pointer. At
     // the edge of the window that has to stay in it.
-    let own = match lights || has_leading {
+    let own = match lights || left > 0. || has_leading {
         true => TITLE_PADDING,
         false => 0.,
     };
@@ -217,9 +217,15 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let has_middle = header.middle.is_some();
     let is_centered =
         !is_full && !has_middle && header.title.as_ref().is_some_and(|it| it.centered);
-    let mut row = div()
+    // What is in the middle is there of the window, and not of what its buttons
+    // leave. So their room is a part of both sides then.
+    let has_sides = is_centered || has_middle;
+    let (before, after) = if has_sides { (left, right) } else { (0., 0.) };
+    let row = div()
         .relative()
         .h(px(HEIGHT))
+        .pl(px(left - before))
+        .pr(px(right - after))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -227,10 +233,16 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
         .whitespace_nowrap()
         .text_size(px(size::BASE))
         .text_color(p.text)
-        .child(spots.measure("bar", 0.));
-    if mac {
-        row = window_drag(row);
-    }
+        // All that follows goes by what the buttons of the window leave.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(left))
+                .right(px(right))
+                .child(spots.measure("bar", 0.)),
+        );
     let part = || {
         div()
             .relative()
@@ -282,7 +294,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     }
     // Both sides of a title in the middle take the same room, as far as they
     // can.
-    let side = |it: Div| match is_centered || has_middle {
+    let side = |it: Div| match has_sides {
         true => div().flex().flex_1().flex_basis(px(0.)).child(it),
         false => it,
     };
@@ -298,8 +310,8 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
                 .flex_none()
                 // Without a title there is no gap before what comes next.
                 .pl(px(match is_full && !has_leading && !has_title {
-                    true => start - APART,
-                    false => start,
+                    true => before + start - APART,
+                    false => before + start,
                 }))
                 .when(has_leading, |it| {
                     it.child(leading.child(spots.measure("leading", 0.)))
@@ -313,7 +325,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             let end = div()
                 .flex()
                 .flex_none()
-                .when(!is_full, |it| it.pr(px(EDGE)))
+                .when(!is_full, |it| it.pr(px(EDGE + after)))
                 .when(has_groups || has_search, |it| it.child(end));
             // Beside what has no room, the rest stays near the title.
             let apart = !is_centered && !is_full;
@@ -323,10 +335,25 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
             }
         })
         .when(is_full, |it| {
-            let last = last.ml_auto().mr(px(EDGE));
+            let last = last.ml_auto().mr(px(EDGE + after));
             it.child(if has_middle { side(last) } else { last })
         });
-    div().relative().child(row).child(marks.shadows_below(&p))
+    let bar = div().relative().child(row);
+    let bar = match own_buttons {
+        Some(it) => bar.children(it.draw(HEIGHT, window, cx)),
+        None => bar,
+    };
+    let bar = bar.child(marks.shadows_below(&p));
+    if moves {
+        window_drag(bar, window, cx)
+    } else {
+        bar
+    }
+}
+
+/// Whether the header moves the window: where it is in place of a title bar.
+fn moves_window(buttons: &Option<Buttons>) -> bool {
+    cfg!(target_os = "macos") || buttons.is_some()
 }
 
 /// What the width of a group goes by: what is in it, and apart from that how
@@ -578,6 +605,7 @@ impl Slot {
         div()
             .relative()
             .flex_none()
+            .occlude()
             .child(marks.mark())
             .child(field)
             .when(old > 0., |it| {
@@ -632,7 +660,7 @@ fn more(
     };
     let opens = Opens {
         menu: Some(Rc::new(entries)),
-        click: None,
+        ..Opens::default()
     };
     let id = SharedString::from(MORE);
     let button = pressable(
@@ -646,7 +674,8 @@ fn more(
         window,
         cx,
     );
-    glass(div(), p, window).child(marks.mark()).child(button)
+    let capsule = glass(div(), p, window).occlude();
+    capsule.child(marks.mark()).child(button)
 }
 
 /// How wide the title is with its whole text.
@@ -717,9 +746,16 @@ pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut Ap
         .whitespace_nowrap()
         .child(name)
         .child(row);
-    match cfg!(target_os = "macos") {
-        true => window_drag(bar),
-        false => bar,
+    let own_buttons = Buttons::of(window, cx);
+    let moves = moves_window(&own_buttons);
+    let bar = match own_buttons {
+        Some(it) => bar.children(it.draw(buttons::OVER_TABS, window, cx)),
+        None => bar,
+    };
+    if moves {
+        window_drag(bar, window, cx)
+    } else {
+        bar
     }
 }
 
@@ -779,6 +815,7 @@ fn tab(
         .track_focus(&focus)
         .when(ring, |it| it.child(focus_ring(RADIUS, p)))
         // A press on a tab does not move the window.
+        .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(!disabled, |it| {
             it.on_click(move |_, window, cx| act(window, cx))
@@ -866,6 +903,7 @@ fn capsules(
             let part: Vec<_> = part.collect();
             // The buttons keep off the edge that moves.
             glass(div(), p, window)
+                .occlude()
                 .gap(px(capsule::GAP))
                 .map(|it| match side {
                     _ if room == 0. => it,
@@ -1037,6 +1075,7 @@ fn pressable(
         .clone()
         .and_then(|it| menu::panel(&state, it, window, cx));
     let has_menu = opens.menu.is_some();
+    let shown = opens.shown;
     let mark = state.read(cx).mark();
     let press = {
         let (id, spots) = (id.clone(), spots.clone());
@@ -1059,10 +1098,12 @@ fn pressable(
         .aria_label(label)
         .aria_disabled(disabled)
         .when(has_menu, |it| it.aria_expanded(is_open))
+        .when_some(shown, |it, shown| it.aria_expanded(shown))
         .when_some(pressed.filter(|_| !has_menu), |it, on| {
             it.aria_toggled(if on { Toggled::True } else { Toggled::False })
         })
         // A press on a button does not move the window.
+        .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(spots.mark(id))
         .child(mark)
