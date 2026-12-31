@@ -1052,7 +1052,7 @@ fn list(
                 child: inner.into_any_element(),
                 place: Box::new(move |menu, size, window, _| {
                     let top = px(top) + scrolled.offset().y;
-                    Some(aside(menu, top, size, window.viewport_size()).into())
+                    Some(aside(menu, top, size, control::inside(window)).into())
                 }),
                 ..Layer::default()
             }
@@ -1070,7 +1070,7 @@ fn list(
         .flex()
         .flex_col()
         .p(px(PADDING))
-        .max_h(window.viewport_size().height - px(2. * EDGE))
+        .max_h(control::inside(window).size.height - px(2. * EDGE))
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .when(level == 0, |it| it.min_w(menu.least))
@@ -1091,20 +1091,21 @@ fn aside(
     menu: Bounds<Pixels>,
     top: Pixels,
     submenu: Size<Pixels>,
-    window: Size<Pixels>,
+    window: Bounds<Pixels>,
 ) -> Point<Pixels> {
-    let most = window.width - px(EDGE) - submenu.width;
+    let least = window.origin + point(px(EDGE), px(EDGE));
+    let most = window.right() - px(EDGE) - submenu.width;
     // It reaches over the padding of the menu.
     let (right, left) = (
         menu.right() - px(PADDING),
         menu.left() + px(PADDING) - submenu.width,
     );
-    let x = match right <= most || left < px(EDGE) {
+    let x = match right <= most || left < least.x {
         true => right.min(most),
         false => left,
     };
-    let y = (menu.top() + top).min(window.height - px(EDGE) - submenu.height);
-    point(x.max(px(EDGE)), y.max(px(EDGE)))
+    let y = (menu.top() + top).min(window.bottom() - px(EDGE) - submenu.height);
+    point(x.max(least.x), y.max(least.y))
 }
 
 fn press_key(
@@ -1700,7 +1701,8 @@ mod tests {
         let size = |x: f32, y: f32| gpui_kit::size(px(x), px(y));
         let place = |x: f32, height: f32| {
             let menu = Bounds::new(point(px(x), px(100.)), size(150., 200.));
-            aside(menu, px(48.), size(120., height), size(600., 400.))
+            let window = Bounds::new(Point::default(), size(600., 400.));
+            aside(menu, px(48.), size(120., height), window)
         };
         assert_eq!(place(100., 80.), point(px(245.), px(148.)));
         assert_eq!(place(400., 80.), point(px(285.), px(148.)));

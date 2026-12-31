@@ -2205,7 +2205,7 @@ impl Inner {
         if let Some(tabs) = &header.tabs {
             return Some(Opens {
                 click: Some(tabs.act(&name.to_owned().into())),
-                menu: None,
+                ..Opens::default()
             });
         }
         let button = header.buttons().find(|it| it.id == name);

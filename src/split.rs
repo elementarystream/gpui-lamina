@@ -1,23 +1,25 @@
 //! A window with a sidebar beside its contents.
 //!
-//! From macOS 26 on the sidebar is a panel of glass of the system, and the
-//! button that hides it is in the toolbar; elsewhere GPUI draws both. It goes
-//! with the header: where [`crate::header::is_native`] says that the system
-//! draws that one, it draws the sidebar, too.
+//! From macOS 26 on the sidebar is a panel of glass of the system, which goes
+//! up to the top of the window beside the header. Elsewhere GPUI draws the
+//! header over the whole width, and a plain sidebar below it. In both the button
+//! that hides the sidebar is in the header. It goes with that one: where
+//! [`crate::header::is_native`] says that the system draws the header, it draws
+//! the sidebar, too.
 
-use crate::control::{glass_plate, window_drag};
-use crate::header::{Act, HEIGHT, Header, Start, is_native};
+use crate::control::{Corner, in_corners};
+use crate::header::{Act, HEIGHT, Header, HeaderButton, Opens, Start, is_native};
 use crate::platform::split::Pane;
 use crate::text::Found;
 use crate::theme::palette;
 use crate::words::words;
-use crate::{Glyph, Icon, capsule, control, motion};
+use crate::{Icon, motion};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
-    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, DragMoveEvent, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,16 +37,10 @@ const LEAST: f32 = 148.;
 const STEP: f32 = 10.;
 /// What takes the pointer at the edge between both parts.
 const STRIP: f32 = 7.;
-/// From the edge of the sidebar to the middle of its button.
-const BUTTON: f32 = 21.5;
-/// How wide the button is, with what is free beside it.
-const BUTTON_WIDTH: f32 = 39.5;
-/// Where that button goes without a sidebar, after the traffic lights of a Mac
-/// and without them.
-const LIGHTS: f32 = 104.5;
-const CORNER: f32 = 8.;
-/// From the edge of the sidebar, or from its button, to the header.
-const BEFORE_HEADER: f32 = 12.;
+/// The name of the button that hides the sidebar.
+const BUTTON: &str = "sidebar-toggle";
+/// Above the contents of a drawn sidebar.
+const ABOVE: f32 = 8.;
 
 type Resize = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -71,8 +67,9 @@ pub struct Split {
 }
 
 impl Split {
-    /// The `sidebar` begins below the button that hides it, and `content` below
-    /// the `header`. That one has no [`Header::tabs`].
+    /// Where the system draws the sidebar, its contents begin below the button
+    /// that hides it, and elsewhere 8 points below the `header`. `content` begins
+    /// right below that. The header has no [`Header::tabs`].
     pub fn new(
         id: impl Into<SharedString>,
         header: Header,
@@ -126,6 +123,7 @@ impl Split {
     /// system, which has a ground of its own. With this, on or off, the header
     /// has the ground of the contents there, and its text is a little stronger.
     /// In full screen the system draws its header with the line all the same.
+    /// Elsewhere the line goes over the sidebar, too, and stays there.
     pub fn line(mut self, line: bool) -> Self {
         self.line = Some(line);
         self
@@ -248,8 +246,6 @@ struct Shown {
     /// Whether some of the sidebar is there.
     has_sidebar: bool,
     header: Header,
-    /// The button that hides the sidebar, where the system has none.
-    button: Option<Div>,
     /// Whether the panel is one of the system.
     is_panel: bool,
     /// Whether the system draws the grounds.
@@ -293,13 +289,12 @@ impl Split {
             place,
             has_sidebar: !self.shut || is_moving,
             header: header.starting(Start::Beside(pane, says)),
-            button: None,
             is_panel: true,
             is_clear,
         }
     }
 
-    fn drawn(&self, header: Header, window: &mut Window, cx: &mut App) -> Shown {
+    fn drawn(&self, mut header: Header, window: &mut Window, cx: &mut App) -> Shown {
         let key = SharedString::from(format!("{}-moves", self.id));
         let moves = window.use_keyed_state(key, cx, |_, _| Moves::default());
         let is_still = cx.reduce_motion();
@@ -311,25 +306,16 @@ impl Split {
             window.request_animation_frame();
         }
         let content = (self.width * open).round();
-        let has_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
-        let corner = if has_lights { LIGHTS } else { CORNER };
-        let button = self.turn(cx).map(|(act, label)| {
-            let left = (content - BUTTON - BUTTON_WIDTH / 2.).max(corner);
-            (left, act, label)
-        });
-        // The header keeps off the button, or the traffic lights.
-        let taken = match (&button, has_lights) {
-            (Some((left, ..)), _) if content < left + BUTTON_WIDTH => left + BUTTON_WIDTH,
-            (None, true) => content.max(LIGHTS - CORNER),
-            _ => content,
-        };
-        let button = button.map(|(left, act, label)| {
-            let off = header.disabled;
-            toggle_button(label, act, (open, off), window, cx)
-                .absolute()
-                .top(px((HEIGHT - control::GLASS) / 2.))
-                .left(px(left))
-        });
+        // Before all that the app has there.
+        if let Some((act, says)) = self.turn(cx) {
+            let mut button = HeaderButton::new(BUTTON, Icon::PanelLeft, says);
+            button.opens = Opens {
+                click: Some(act),
+                shown: Some(!self.shut),
+                ..Opens::default()
+            };
+            header.leading.insert(0, vec![button]);
+        }
         Shown {
             place: Place {
                 sidebar: content - self.width,
@@ -337,8 +323,7 @@ impl Split {
                 content,
             },
             has_sidebar: open > 0.,
-            header: header.starting(Start::Drawn(taken - content + BEFORE_HEADER)),
-            button,
+            header,
             is_panel: false,
             is_clear: false,
         }
@@ -401,6 +386,7 @@ impl RenderOnce for Split {
                     .right_0()
                     .child(self.content),
             );
+        let content = div().relative().flex_1().min_h(px(0.)).child(content);
         let main = div()
             .absolute()
             .top_0()
@@ -408,14 +394,31 @@ impl RenderOnce for Split {
             .left(px(place.content))
             .right_0()
             .flex()
-            .flex_col()
-            .when(!shown.is_clear, |it| it.bg(p.bg))
-            .child(shown.header)
-            .child(div().relative().flex_1().min_h(px(0.)).child(content));
+            .flex_col();
+        let (top, main) = match shown.is_panel {
+            true => (None, main.child(shown.header)),
+            false => {
+                // The header has it over the contents, or not.
+                let line = (self.line == Some(false) && place.content > 0.).then(|| {
+                    let line = div().absolute().bottom_0().left_0().h(px(1.));
+                    line.w(px(place.content)).bg(p.separator)
+                });
+                let top = div().relative().flex_none().bg(p.bg);
+                let top = top.child(shown.header).children(line);
+                (Some(in_corners(top, Corner::Top, window, cx)), main)
+            }
+        };
+        let main = main.when(!shown.is_clear, |it| it.bg(p.bg)).child(content);
+        let main = in_corners(main, Corner::BottomRight, window, cx);
+        // Without the sidebar the contents are in that corner, too.
+        let main = match place.content > 0. {
+            true => main,
+            false => in_corners(main, Corner::BottomLeft, window, cx),
+        };
         let sidebar = shown.has_sidebar.then(|| {
             let gap = if shown.is_panel { PANEL_GAP } else { 0. };
-            let bar = div().flex_none().h(px(HEIGHT - gap)).w_full();
-            div()
+            let above = if shown.is_panel { HEIGHT - gap } else { ABOVE };
+            let bar = div()
                 .absolute()
                 .top(px(gap))
                 .bottom(px(gap))
@@ -424,16 +427,16 @@ impl RenderOnce for Split {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .when(shown.is_panel, |it| it.rounded(px(PANEL_RADIUS)))
                 .when(!shown.is_clear, |it| it.bg(p.bg_sidebar))
-                .when(!shown.is_panel, |it| {
-                    it.border_r_1().border_color(p.separator)
-                })
-                .child(match cfg!(target_os = "macos") && !shown.is_panel {
-                    true => window_drag(bar),
-                    false => bar,
-                })
-                .child(div().flex_1().min_h(px(0.)).child(self.sidebar))
+                .child(div().flex_none().h(px(above)).w_full())
+                .child(div().flex_1().min_h(px(0.)).child(self.sidebar));
+            match shown.is_panel {
+                true => bar.rounded(px(PANEL_RADIUS)),
+                false => {
+                    let bar = bar.border_r_1().border_color(p.separator);
+                    in_corners(bar, Corner::BottomLeft, window, cx)
+                }
+            }
         });
         let edge = (self.resize.is_some() && shown.has_sidebar).then(|| {
             let held = hold.clone();
@@ -444,17 +447,24 @@ impl RenderOnce for Split {
                     held.set(f32::from(event.position.x) - place.content);
                 })
         });
+        // In the order of the Tab key. The button comes first.
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .children(sidebar)
+            .child(main)
+            .children(edge);
         let (id, limits, was_shut) = (self.id.clone(), self.limits, self.shut);
         div()
             .id(self.id)
             .relative()
             .size_full()
             .overflow_hidden()
-            // In the order of the Tab key. The button comes first.
-            .children(sidebar)
-            .child(main)
-            .children(shown.button)
-            .children(edge)
+            .flex()
+            .flex_col()
+            .children(top)
+            .child(body)
             // Also without the edge: the drag that shut the sidebar goes on.
             .when_some(self.resize, |it, resize| {
                 let toggle = self.toggle;
@@ -506,54 +516,6 @@ fn edge(id: SharedString, width: f32, (least, most): (f32, f32), resize: Option<
             cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
             cx.new(|_| Nothing)
         })
-}
-
-/// The button that hides the sidebar. As that of the system it has a capsule
-/// only without the sidebar, once that is away.
-fn toggle_button(
-    label: SharedString,
-    act: Act,
-    (open, disabled): (f32, bool),
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let p = &palette(cx);
-    let id = SharedString::from("sidebar-toggle");
-    let (focus, ring) = control::focus(id.clone(), !disabled, window, cx);
-    // It is over the other parts, but the first of them.
-    let focus = focus.tab_index(-1);
-    let face = capsule::Face {
-        icon: Some(Glyph::from(Icon::PanelLeft)),
-        label: label.clone(),
-        is_lone: true,
-        disabled,
-        ..capsule::Face::default()
-    };
-    let face = face
-        .show(id, false, p, window)
-        .w_full()
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_expanded(open > 0.5)
-        .aria_disabled(disabled)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .track_focus(&focus)
-        .when(ring, |it| {
-            it.child(control::focus_ring(capsule::BUTTON / 2., p))
-        })
-        .when(!disabled, |it| {
-            it.on_click(move |_, window, cx| act(window, cx))
-        });
-    let ground = (open <= 0.).then(|| {
-        let ground = div().absolute().inset_0();
-        glass_plate(ground, control::GLASS / 2., p, window)
-    });
-    div()
-        .w(px(BUTTON_WIDTH))
-        .h(px(control::GLASS))
-        .p(px(1.))
-        .children(ground)
-        .child(face)
 }
 
 #[cfg(test)]

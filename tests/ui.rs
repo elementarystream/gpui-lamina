@@ -881,6 +881,11 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         let left = |window: &Window| window.find("in-content").bounds().left();
         assert_eq!(left(window), px(200.));
         assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
+        // Both parts are below the header, which goes over the whole width.
+        let top = |window: &Window, id: &'static str| window.find(id).bounds().top();
+        assert_eq!(top(window, "in-sidebar"), px(60.));
+        assert_eq!(top(window, "in-content"), px(52.));
+        let title = window.find("header-title").bounds();
         // It is held beside its middle, and follows the pointer all the same.
         drag(202., &[230., 262.], window, cx);
         assert_eq!((page.read(cx).width, left(window)), (260., px(260.)));
@@ -893,7 +898,8 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         assert_eq!(left(window), px(0.));
         let toggle = window.find("sidebar-toggle");
         assert_eq!(toggle.label(), Some("Show Sidebar"));
-        assert!(toggle.bounds().right() < window.find("header-title").bounds().left());
+        assert!(toggle.bounds().right() < title.left());
+        assert_eq!(window.find("header-title").bounds(), title);
         window.click("sidebar-toggle", cx);
         settle(window, cx);
         assert_eq!(left(window), px(300.));

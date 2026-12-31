@@ -4,13 +4,15 @@
 
 use crate::around;
 use crate::theme::{Palette, theme};
+use gpui_kit::base::GlobalState;
+use gpui_kit::component::{window_corner_radii, window_paddings};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
     FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
     Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _, PathBuilder,
     PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, WeakFocusHandle,
-    Window, black, canvas, div, hsla, point, px, transparent_black, white,
+    Window, WindowControlArea, black, canvas, div, hsla, point, px, transparent_black, white,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -186,16 +188,68 @@ pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
     }
 }
 
-/// Lets a press on what is at the top of a window move that. The system does so
-/// only with its own title bar.
+/// Where the contents of the window are. On Linux the toolkit can draw the edge
+/// and the shadow of a window, which lie in its own bounds then.
+pub(crate) fn inside(window: &Window) -> Bounds<Pixels> {
+    let round = window_paddings(window);
+    let room = window.viewport_size();
+    Bounds::from_corners(
+        point(round.left, round.top),
+        point(room.width - round.right, room.height - round.bottom),
+    )
+}
+
+/// Which corners of the window an element lies in.
+#[derive(Clone, Copy)]
+pub(crate) enum Corner {
+    Top,
+    BottomLeft,
+    BottomRight,
+    All,
+}
+
+/// Gives an element with a ground the round corners that the toolkit draws a
+/// window with on Linux, since it clips nothing there.
+pub(crate) fn in_corners(it: Div, corner: Corner, window: &Window, cx: &App) -> Div {
+    let round = window_corner_radii(window, cx);
+    let (top, left, right) = match corner {
+        Corner::Top => (true, false, false),
+        Corner::BottomLeft => (false, true, false),
+        Corner::BottomRight => (false, false, true),
+        Corner::All => (true, true, true),
+    };
+    it.when(top, |it| {
+        it.rounded_tl(round.top_left).rounded_tr(round.top_right)
+    })
+    .when(left, |it| it.rounded_bl(round.bottom_left))
+    .when(right, |it| it.rounded_br(round.bottom_right))
+}
+
+/// Lets a press on what is at the top of a window move that, and the rest that
+/// a title bar does. The system does so only with its own one.
 pub(crate) fn window_drag(row: Div) -> Div {
+    if cfg!(target_os = "windows") {
+        // It is one for the system, but for what is over it.
+        let row = row.window_control_area(WindowControlArea::Drag);
+        return row.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            GlobalState::suppress_text_selection(cx);
+        });
+    }
     let held = Rc::new(Cell::new(false));
     let moved = held.clone();
-    row.on_mouse_down(MouseButton::Left, move |event, window, _| {
+    row.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        GlobalState::suppress_text_selection(cx);
         match event.click_count {
-            2 => window.titlebar_double_click(),
+            2 if cfg!(target_os = "macos") => window.titlebar_double_click(),
+            2 if window.is_resizable() => window.zoom_window(),
+            2 => {}
             _ => held.set(true),
         }
+    })
+    .when(cfg!(target_os = "linux"), |it| {
+        it.on_mouse_down(MouseButton::Right, |event, window, _| {
+            window.show_window_menu(event.position);
+        })
     })
     .on_mouse_move(move |event, window, _| {
         if moved.take() && event.dragging() {

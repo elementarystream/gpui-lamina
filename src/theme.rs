@@ -10,7 +10,7 @@ use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
     App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, Styled as _, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, rgb, white,
+    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, px, rgb, white,
 };
 use std::collections::HashSet;
 
@@ -580,6 +580,10 @@ fn install(theme: Theme, cx: &mut App) {
     };
     kit.font_family = theme.font.clone();
     kit.mono_font_family = theme.mono.clone();
+    // Where the toolkit draws the frame of a window, as GNOME does.
+    if cfg!(target_os = "linux") && kit.window_radius == px(0.) {
+        kit.window_radius = px(12.);
+    }
     cx.set_global(theme);
 }
 

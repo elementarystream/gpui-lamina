@@ -295,6 +295,7 @@ fn open(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(Header::title_bar("Sidebar")),
+        window_decorations: Header::decorations(),
         ..Default::default()
     };
     let view = |window: &mut Window, cx: &mut App| {

@@ -32,10 +32,14 @@ pub struct Words {
     /// The button of a drawn [`crate::Split`].
     pub hide_sidebar: SharedString,
     pub show_sidebar: SharedString,
-    /// The three of [`crate::WindowControls`], for a screen reader.
+    /// The buttons of a window, for a screen reader: `close` and `minimize` of
+    /// [`crate::WindowControls`] and of a drawn [`crate::Header`], `zoom` of the
+    /// first one, and the others of the second one.
     pub close: SharedString,
     pub minimize: SharedString,
     pub zoom: SharedString,
+    pub maximize: SharedString,
+    pub restore: SharedString,
     pub menu_bar: MenuBarWords,
 }
 
@@ -78,6 +82,8 @@ impl Default for Words {
             close: "Close".into(),
             minimize: "Minimize".into(),
             zoom: "Zoom".into(),
+            maximize: "Maximize".into(),
+            restore: "Restore".into(),
             menu_bar: MenuBarWords::default(),
         }
     }

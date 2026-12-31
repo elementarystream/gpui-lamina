@@ -4,6 +4,20 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+### Added
+
+- `Header` has the buttons of the window on Windows and Linux, as Windows 10, Windows 11 and GNOME draw them, in place of the title bar of the system. On Linux a window needs `Header::decorations()` in the `window_decorations` of its options for that, and an app that asks before a window closes says so with `Header::should_close`, too.
+- `Words`: `maximize` and `restore`.
+
+### Changed
+
+- `Split`: where GPUI draws it (Windows, Linux and macOS before 26), the header goes over the whole width of the window, and the sidebar is below it. Nothing in the header moves any more when the sidebar goes.
+- `Header::title_bar` hides the title bar of Windows, so a window that has it needs a `Header`.
+
+### Fixed
+
+- On Linux panels, menus and alerts keep inside a window whose shadow the app draws.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added

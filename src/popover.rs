@@ -109,6 +109,11 @@ impl ParentElement for Popover {
     }
 }
 
+/// The place of a control in the contents of the window.
+fn within(control: Bounds<Pixels>, inside: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(control.origin - inside.origin, control.size)
+}
+
 /// The most that a panel may be high beside the control.
 fn room(button: Bounds<Pixels>, window: Pixels) -> Pixels {
     let (up, down) = (button.top(), window - button.bottom());
@@ -149,6 +154,7 @@ impl RenderOnce for Popover {
         let first = self.focus.unwrap_or_else(|| focus.clone());
         let (escape, outside) = (close.clone(), close);
         let marked = button.clone();
+        let inside = control::inside(window);
         let panel = div()
             .id(self.id.clone())
             .test_support()
@@ -156,7 +162,7 @@ impl RenderOnce for Popover {
             .when_some(self.label, |it, label| it.aria_label(label))
             .occlude()
             .w(px(self.width))
-            .max_h(room(button.get(), window.viewport_size().height))
+            .max_h(room(within(button.get(), inside), inside.size.height))
             .overflow_y_scroll()
             .rounded(px(RADIUS))
             .text_size(px(size::BASE))
@@ -200,12 +206,13 @@ impl RenderOnce for Popover {
                 if marked.replace(bounds) != bounds {
                     window.on_next_frame(|window, _| window.refresh());
                 }
-                let room = window.viewport_size();
+                let inside = control::inside(window);
+                let (room, bounds) = (inside.size, within(bounds, inside));
                 let (left, arrow) = beside(bounds.center().x, size.width, room.width);
                 let (is_above, top) = side(bounds, size.height, room.height, above);
                 Some(PanelSpot {
-                    origin: point(left, top),
-                    arrow: Some(arrow),
+                    origin: inside.origin + point(left, top),
+                    arrow: Some(inside.left() + arrow),
                     is_above,
                 })
             }),
