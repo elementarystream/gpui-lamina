@@ -1132,6 +1132,7 @@ struct Files {
     menu: MenuHandle,
     name: Entity<InputState>,
     log: Vec<SharedString>,
+    focus: FocusHandle,
 }
 
 impl Files {
@@ -1173,6 +1174,8 @@ impl Render for Files {
         let columns = [Column::new("Name"), Column::new("").width(100.)];
         let table = Table::new("table", "Files", columns)
             .rows(50, rows)
+            .track_focus(&self.focus)
+            .row_label(|at| format!("file {at}, waits"))
             .striped()
             .selected_rows(self.chosen.clone())
             .on_select_rows(cx.processor(|this: &mut Self, rows, _, cx| {
@@ -1201,11 +1204,101 @@ fn files(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Files>) {
             menu: MenuHandle::new(cx),
             name: cx.new(|cx| InputState::new(window, cx).default_value("nine")),
             log: Vec::new(),
+            focus: cx.focus_handle(),
         });
         page = Some(view.clone());
         Root::new(view, window, cx)
     });
     (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn an_app_gives_the_keyboard_to_a_table(cx: &mut TestAppContext) {
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let focus = page.read(cx).focus.clone();
+        assert!(!focus.is_focused(window));
+        window.focus(&focus, cx);
+        settle(window, cx);
+        window.press("down", cx);
+        settle(window, cx);
+        window.press("shift-down", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [0, 1]);
+        // A press gives it to the same handle.
+        window.blur(cx);
+        settle(window, cx);
+        assert!(!focus.is_focused(window));
+        window.click("table-row-4", cx);
+        settle(window, cx);
+        assert!(focus.is_focused(window));
+        // Tab goes from the table to what is in its rows, and back.
+        window.press("tab", cx);
+        settle(window, cx);
+        assert!(!focus.is_focused(window));
+        window.press("shift-tab", cx);
+        settle(window, cx);
+        assert!(focus.is_focused(window));
+    })
+    .unwrap();
+}
+
+/// Runs a test again with the tree for a screen reader, which is there only
+/// while one is. Whether this is that run.
+fn reads(test: &str) -> bool {
+    if std::env::var("GPUI_A11Y_ACTIVE").is_ok() {
+        return true;
+    }
+    let again = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("GPUI_A11Y_ACTIVE", "1")
+        .status();
+    assert!(again.unwrap().success());
+    false
+}
+
+/// What a screen reader is at instead of the element with the keyboard.
+fn read(window: &Window) -> Option<(String, bool)> {
+    let tree = window.debug_a11y_tree_json().expect("a tree");
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let at = tree["active_descendant_focus"].as_str()?;
+    let row = &tree["nodes"][at]["aria"];
+    assert_eq!(row["role"], "Row");
+    let label = row["label"].as_str().unwrap().to_owned();
+    Some((label, row["selected"] == true))
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_goes_with_the_row_of_the_keys(cx: &mut TestAppContext) {
+    if !reads("a_screen_reader_goes_with_the_row_of_the_keys") {
+        return;
+    }
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        page.update(cx, |page, _| page.chosen = Selection::row(2));
+        settle(window, cx);
+        assert_eq!(read(window), None);
+        let focus = page.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        settle(window, cx);
+        assert_eq!(read(window), Some(("file 2, waits".into(), true)));
+        window.press("shift-down", cx);
+        settle(window, cx);
+        assert_eq!(read(window), Some(("file 3, waits".into(), true)));
+        // Also a row that is not chosen any more.
+        let options = ClickOptions::new().with_modifiers(Modifiers::secondary_key(cx));
+        window.click_with_options("table-row-3", options, cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [2]);
+        assert_eq!(read(window), Some(("file 3, waits".into(), false)));
+        // A control in a row has the keyboard itself.
+        window.press("tab", cx);
+        settle(window, cx);
+        assert_eq!(read(window), None);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

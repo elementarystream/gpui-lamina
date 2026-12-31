@@ -14,6 +14,20 @@ use std::ops::Range;
 /// let moved: Selection = [0, 7].into_iter().collect();
 /// assert_eq!(moved.with_cursor(7).cursor(), Some(7));
 /// ```
+///
+/// An app that knows its rows by keys keeps the two ends of a range, too, and
+/// gives them back in this order:
+///
+/// ```
+/// use gpui_lamina::Selection;
+///
+/// let before = Selection::row(2).through(4);
+/// assert_eq!((before.anchor(), before.cursor()), (Some(2), Some(4)));
+/// let rows: Selection = [2, 3, 4].into_iter().collect();
+/// let after = rows.with_cursor(4).with_anchor(2);
+/// assert_eq!(after, before);
+/// assert_eq!(after.through(3).iter().collect::<Vec<_>>(), [2, 3]);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// In order, none empty, and none touches the next.
@@ -69,9 +83,24 @@ impl Selection {
         self.cursor
     }
 
+    /// The row where a range begins that Shift makes. The other end is
+    /// [`Self::cursor`].
+    pub fn anchor(&self) -> Option<usize> {
+        self.anchor
+    }
+
     /// Lets the arrow keys, and a range that Shift makes, go on from that row.
+    /// It moves the [`Self::anchor`] there, too.
     pub fn with_cursor(mut self, row: usize) -> Self {
         (self.anchor, self.cursor) = (Some(row), Some(row));
+        self
+    }
+
+    /// Lets a range that Shift makes begin at that row, and leaves the cursor
+    /// where it is. The rows between the two are then the range so far, which the
+    /// next [`Self::through`] replaces.
+    pub fn with_anchor(mut self, row: usize) -> Self {
+        self.anchor = Some(row);
         self
     }
 
@@ -202,6 +231,20 @@ mod tests {
         assert_eq!(chosen.cursor(), Some(1));
         assert_eq!(rows(&Selection::default().through(4)), [4]);
         assert_eq!(rows(&Selection::from_iter([2]).through(4)), [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_range_goes_on_after_the_app_made_the_choice_anew() {
+        let chosen = Selection::row(8).toggled(3).through(5);
+        let anew = Selection::from_iter(chosen.iter());
+        let anew = anew.with_cursor(5).with_anchor(3);
+        assert_eq!(anew, chosen);
+        assert_eq!(rows(&anew.through(1)), [1, 2, 3, 8]);
+        // One end alone.
+        let begun = Selection::default().with_anchor(2);
+        assert_eq!((begun.anchor(), begun.cursor()), (Some(2), None));
+        assert_eq!(rows(&begun.through(4)), [2, 3, 4]);
+        assert_eq!(Selection::row(6).with_anchor(9).within(8).anchor(), Some(6));
     }
 
     #[test]

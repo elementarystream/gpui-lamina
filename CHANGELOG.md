@@ -4,6 +4,15 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+### Added
+
+- `Table`: the app can give it the keyboard with `track_focus`, and name its rows for a screen reader with `row_label`.
+- `Selection`: `anchor` and `with_anchor`, the row where a range begins.
+
+### Fixed
+
+- A screen reader follows the row that the arrow keys go to in a `Table`.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

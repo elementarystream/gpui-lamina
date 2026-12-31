@@ -8,8 +8,8 @@ use crate::{Glyph, MenuHandle, Selection, control, menu, scroll};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, ElementId, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, CursorStyle, Div, ElementId, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas,
     deferred, div, fill, point, px, size as area, uniform_list,
@@ -255,6 +255,7 @@ type Rows = Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<Cell>>;
 type Sort = Rc<dyn Fn((usize, Order), &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(Selection, &mut Window, &mut App)>;
 type Movable = Rc<dyn Fn(usize) -> bool>;
+type Label = Rc<dyn Fn(usize) -> SharedString>;
 type Key = Rc<dyn Fn(usize) -> ElementId>;
 type Move = Rc<dyn Fn((Selection, usize), &mut Window, &mut App)>;
 type Resize = Rc<dyn Fn((usize, f32), &mut Window, &mut App)>;
@@ -300,6 +301,8 @@ pub struct Table {
     resize: Option<Resize>,
     menu: Option<(MenuHandle, Entries)>,
     scroll: Option<UniformListScrollHandle>,
+    focus: Option<FocusHandle>,
+    row_label: Option<Label>,
 }
 
 impl Table {
@@ -333,6 +336,8 @@ impl Table {
             resize: None,
             menu: None,
             scroll: None,
+            focus: None,
+            row_label: None,
         }
     }
 
@@ -463,6 +468,17 @@ impl Table {
         self
     }
 
+    /// What a screen reader says for a row, before the names of its cells, for
+    /// example a sentence with its state. Without it a row has no name, as in
+    /// AppKit.
+    pub fn row_label<L: Into<SharedString>>(
+        mut self,
+        label: impl Fn(usize) -> L + 'static,
+    ) -> Self {
+        self.row_label = Some(Rc::new(move |row| label(row).into()));
+        self
+    }
+
     /// Which rows [`Self::on_move`] is for, for example those that wait. The
     /// others stay, and none goes between two of them.
     pub fn movable(mut self, movable: impl Fn(usize) -> bool + 'static) -> Self {
@@ -525,6 +541,15 @@ impl Table {
     /// Scrolls by a handle of the app, which can bring a row into view with it.
     pub fn track_scroll(mut self, scroll: &UniformListScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
+        self
+    }
+
+    /// Has the keyboard by a handle of the app, which can give it to the table with
+    /// that, for example once a window opened or a name was changed. The table
+    /// makes it a stop of Tab where rows can be chosen, and leaves its
+    /// `tab_index`.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -836,7 +861,11 @@ impl RenderOnce for Table {
             own.read(cx).clone()
         });
         let can_select = self.select.is_some();
-        let (focus, _) = control::focus(self.id.clone(), can_select, window, cx);
+        let tracks = can_select || self.focus.is_some();
+        let focus = match self.focus.take() {
+            Some(focus) => focus,
+            None => control::focus(self.id.clone(), can_select, window, cx).0,
+        };
         // As a text field: Tab stops at a list also where it passes buttons.
         let focus = focus.tab_stop(can_select);
         // Also while a field or a button in a row has the keyboard.
@@ -896,6 +925,10 @@ impl RenderOnce for Table {
         let total = total.map(|cells| Self::sums(&self.columns, cells, window, cx));
         let (columns, rows) = (self.columns.clone(), self.rows);
         let selected = Rc::new(self.selected.within(self.count));
+        // The row that a screen reader goes to, and not while another element
+        // around the table has the keyboard: that would lose it to the row.
+        let reads = focus.is_focused(window).then(|| selected.cursor());
+        let reads = reads.flatten();
         let (count, height, takes_many) = (self.count, self.row, self.takes_many);
         let is_ruled = self.is_ruled;
         let lifted = presses.lifted().map(|lifted| {
@@ -952,6 +985,7 @@ impl RenderOnce for Table {
                 },
             )
         });
+        let row_label = self.row_label.take();
         let (id, select, held) = (self.id.clone(), self.select.clone(), focus.clone());
         let (open, opens_at, chosen) = (self.open, opens.clone(), selected.clone());
         let follows = follow.clone();
@@ -997,6 +1031,8 @@ impl RenderOnce for Table {
                         .role(Role::Row)
                         .aria_row_index(at)
                         .aria_selected(is_selected)
+                        .when_some(row_label.as_ref(), |it, label| it.aria_label(label(at)))
+                        .when(reads == Some(at), |it| it.aria_active_descendant())
                         .relative()
                         .h_full()
                         .mx(px(INSET))
@@ -1219,46 +1255,46 @@ impl RenderOnce for Table {
             .text_color(p.label())
             .child(wide)
             .child(bar)
+            .when(tracks, |it| it.track_focus(&focus))
             .when_some(self.select, |it, select| {
                 let keys = focus.clone();
-                it.track_focus(&focus)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        // A field or a button in a row has its own keys.
-                        if !keys.is_focused(window) {
-                            return;
-                        }
-                        let key = event.keystroke.key.as_str();
-                        let modifiers = event.keystroke.modifiers;
-                        let extends = takes_many && modifiers == Modifiers::shift();
-                        if takes_many && key == "a" && modifiers == Modifiers::secondary_key(cx) {
-                            select(Selection::all(count), window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if modifiers.modified() && !extends {
-                            return;
-                        }
-                        if let Some(at) = step(key, &selected, count) {
-                            scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-                            let next = match extends {
-                                true => (*selected).clone().through(at),
-                                false => Selection::row(at),
-                            };
-                            if next != *selected {
-                                select(next, window, cx);
-                            }
-                        } else if let Some(by) = page(key) {
-                            let (mut to, most) = (base.offset(), base.max_offset().y);
-                            let by = f32::from(base.bounds().size.height) * by;
-                            let y = (f32::from(to.y) - by).clamp(-f32::from(most), 0.);
-                            to.y = Pixels::from(y);
-                            base.set_offset(to);
-                            window.refresh();
-                        } else {
-                            return;
-                        }
+                it.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    // A field or a button in a row has its own keys.
+                    if !keys.is_focused(window) {
+                        return;
+                    }
+                    let key = event.keystroke.key.as_str();
+                    let modifiers = event.keystroke.modifiers;
+                    let extends = takes_many && modifiers == Modifiers::shift();
+                    if takes_many && key == "a" && modifiers == Modifiers::secondary_key(cx) {
+                        select(Selection::all(count), window, cx);
                         cx.stop_propagation();
-                    })
+                        return;
+                    }
+                    if modifiers.modified() && !extends {
+                        return;
+                    }
+                    if let Some(at) = step(key, &selected, count) {
+                        scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                        let next = match extends {
+                            true => (*selected).clone().through(at),
+                            false => Selection::row(at),
+                        };
+                        if next != *selected {
+                            select(next, window, cx);
+                        }
+                    } else if let Some(by) = page(key) {
+                        let (mut to, most) = (base.offset(), base.max_offset().y);
+                        let by = f32::from(base.bounds().size.height) * by;
+                        let y = (f32::from(to.y) - by).clamp(-f32::from(most), 0.);
+                        to.y = Pixels::from(y);
+                        base.set_offset(to);
+                        window.refresh();
+                    } else {
+                        return;
+                    }
+                    cx.stop_propagation();
+                })
             })
     }
 }
