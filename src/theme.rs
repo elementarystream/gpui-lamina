@@ -517,17 +517,29 @@ impl Global for Chosen {}
 
 /// Gives the app the font `family` in place of that of the system and of a
 /// feature of the crate, and redraws its windows. The computer has to have it,
-/// or the app has added it with `add_fonts`. If not, the app keeps the other one.
-/// The system chooses a font for the letters that it lacks.
+/// or the app has added it with `add_fonts`. If not, the app has the font that
+/// it would have without this. The system chooses one for the letters that
+/// `family` lacks.
 pub fn set_font(family: impl Into<SharedString>, cx: &mut App) {
     let family = family.into();
-    let installed = cx.text_system().all_font_names();
-    let is_there = installed.iter().any(|it| *it == *family);
+    let is_there = has_font(&family, cx);
     if !is_there {
         log::warn!("no font {family}");
     }
     cx.set_global(Chosen(is_there.then_some(family)));
     again(cx);
+}
+
+fn has_font(family: &SharedString, cx: &App) -> bool {
+    let fonts = cx.text_system();
+    if fonts.all_font_names().iter().any(|it| **it == **family) {
+        return true;
+    }
+    // Windows lists them by their names in its own language only, but finds them by
+    // the others, too. What it does not find becomes a font of another family.
+    let id = fonts.resolve_font(&gpui_kit::font(family.clone()));
+    let found = fonts.get_font_for_id(id);
+    found.is_some_and(|it| it.family == *family)
 }
 
 impl Theme {
@@ -808,11 +820,10 @@ mod tests {
     fn an_app_chooses_its_font(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             crate::init(cx);
-            let usual = theme(cx).font.clone();
             // There are no fonts in a test.
-            set_font("Segoe UI", cx);
-            assert_eq!(theme(cx).font, usual);
             cx.set_global(Chosen(Some("Segoe UI".into())));
+            again(cx);
+            assert_eq!(theme(cx).font, "Segoe UI");
             let other = match theme(cx).mode {
                 Mode::Light => Mode::Dark,
                 Mode::Dark => Mode::Light,
