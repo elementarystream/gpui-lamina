@@ -217,6 +217,9 @@ impl RenderOnce for ListRow {
                 line()
                     .text_size(px(size::CAPTION))
                     .line_height(px(if self.is_source { 14. } else { 15. }))
+                    // Letters of Malgun Gothic reach below that line.
+                    .pb(px(2.))
+                    .mb(px(-2.))
                     .text_color(color(tone))
                     .child(it)
             }));

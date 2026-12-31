@@ -21,6 +21,7 @@ What changes for the apps that use this crate, and for the people who use those 
 ### Fixed
 
 - On Linux panels, menus and alerts keep inside a window whose shadow the app draws.
+- The second line of a `ListRow` is no longer cut at the bottom with the font of a Korean Windows.
 
 ## [0.3.1] - 2026-12-31
 
