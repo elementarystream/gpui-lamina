@@ -6,17 +6,17 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Root;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Role, ScrollDelta,
     ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, TestAppContext,
-    Window, WindowHandle, div, point, px, size,
+    UniformListScrollHandle, Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
-use gpui_lamina::table::{Cell, Column, Order};
+use gpui_lamina::table::{Cell, Column, HEADER, Order, row_bounds, rows_in_view};
 use gpui_lamina::{
     Alert, Button, Checkbox, Entry, Graph, GraphRow, Header, HeaderButton, HeaderPanel,
     HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, MenuHandle,
@@ -1133,6 +1133,7 @@ struct Files {
     name: Entity<InputState>,
     log: Vec<SharedString>,
     focus: FocusHandle,
+    scroll: UniformListScrollHandle,
 }
 
 impl Files {
@@ -1171,17 +1172,22 @@ impl Render for Files {
             };
             vec![name, Cell::element("Retry", button)]
         };
-        let columns = [Column::new("Name"), Column::new("").width(100.)];
+        let columns = [
+            Column::new("Name").spoken("Name, first to last"),
+            Column::new("").width(100.),
+        ];
         let page = cx.entity();
         let label = move |at: usize, _: &mut Window, cx: &mut App| {
             let is_chosen = page.read(cx).chosen.contains(at);
             // Only for the rows that are drawn.
-            assert!(at < 40, "row {at} is far below the window");
+            let is_at_top = page.read(cx).scroll.0.borrow().base_handle.offset().y == px(0.);
+            assert!(at < 40 || !is_at_top, "row {at} is far below the window");
             format!("file {at}, {}", if is_chosen { "chosen" } else { "waits" })
         };
         let table = Table::new("table", "Files", columns)
             .rows(50, rows)
             .track_focus(&self.focus)
+            .track_scroll(&self.scroll)
             .row_label(label)
             .striped()
             .selected_rows(self.chosen.clone())
@@ -1212,11 +1218,52 @@ fn files(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Files>) {
             name: cx.new(|cx| InputState::new(window, cx).default_value("nine")),
             log: Vec::new(),
             focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
         });
         page = Some(view.clone());
         Root::new(view, window, cx)
     });
     (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn an_app_knows_where_the_rows_are(cx: &mut TestAppContext) {
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        let none = UniformListScrollHandle::new();
+        assert_eq!((row_bounds(&none, 0), rows_in_view(&none)), (None, 0..0));
+        let scroll = page.read(cx).scroll.clone();
+        settle(window, cx);
+        let title = window.find_by_label("Name, first to last");
+        assert_eq!(title.role(), Some(Role::ColumnHeader));
+        let table = window.find("table").bounds();
+        let first = row_bounds(&scroll, 0).unwrap();
+        // The first row is 5 points below the titles.
+        assert_eq!(first.top(), table.top() + px(HEADER + 5.));
+        assert_eq!(row_bounds(&scroll, 50), None);
+        for by in [0., -1., -5., -30., -101., -10_000.] {
+            let base = scroll.0.borrow().base_handle.clone();
+            let most = base.max_offset().y;
+            base.set_offset(point(px(0.), px(by).max(-most)));
+            window.refresh();
+            settle(window, cx);
+            let mut seen = Vec::new();
+            for row in 0..50 {
+                let id = SharedString::from(format!("table-row-{row}"));
+                let Some(it) = window.try_find(id).map(|it| it.bounds()) else {
+                    continue;
+                };
+                assert_eq!(row_bounds(&scroll, row), Some(it), "row {row} at {by}");
+                if it.bottom() > table.top() + px(HEADER) && it.top() < table.bottom() {
+                    seen.push(row);
+                }
+            }
+            assert!(seen.len() > 10);
+            assert_eq!(Vec::from_iter(rows_in_view(&scroll)), seen, "at {by}");
+        }
+        assert_eq!(rows_in_view(&scroll).end, 50);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

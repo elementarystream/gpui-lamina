@@ -7,6 +7,8 @@ What changes for the apps that use this crate, and for the people who use those 
 ### Added
 
 - `Table`: the app can give it the keyboard with `track_focus`, and name its rows for a screen reader with `row_label`.
+- `table`: `row_bounds` and `rows_in_view` tell where the rows are, and `HEADER` how high the titles.
+- `Column::spoken`: what a screen reader says for a title, for example with the order of the rows.
 - `Selection`: `anchor` and `with_anchor`, the row where a range begins.
 
 ### Fixed

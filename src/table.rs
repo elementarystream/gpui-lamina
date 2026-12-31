@@ -15,13 +15,15 @@ use gpui_kit::{
     deferred, div, fill, point, px, size as area, uniform_list,
 };
 use std::cell::Cell as Shared;
+use std::ops::Range;
 use std::rc::Rc;
 
 mod press;
 
 use press::{Follow, Goes, How, Presses};
 
-const HEADER: f32 = 28.;
+/// How high the titles are, for what an app draws over the rows alone.
+pub const HEADER: f32 = 28.;
 const ROW: f32 = 24.;
 /// The least that a row can be high.
 const LOW: f32 = 16.;
@@ -52,6 +54,37 @@ const AFTER_EDGE: f32 = 1.;
 /// A column has at least the room for the mark of its order.
 const NARROW: f32 = 36.;
 
+/// Where a row of a [`Table`] is in the window, for example for
+/// [`crate::MenuHandle::open_for_row`]. The handle is that of
+/// [`Table::track_scroll`]. None before the table was drawn, and beyond its last
+/// row. A row that is scrolled away is above or below the table.
+///
+/// It has the width of its ground when that is chosen.
+pub fn row_bounds(scroll: &UniformListScrollHandle, row: usize) -> Option<Bounds<Pixels>> {
+    let base = scroll.0.borrow().base_handle.clone();
+    let mut bounds = base.bounds_for_item(row)?;
+    bounds.origin.y += base.offset().y;
+    bounds.origin.x += px(INSET);
+    bounds.size.width -= px(2. * INSET);
+    Some(bounds)
+}
+
+/// The rows of a [`Table`] that are seen, also those of which only a part is, as
+/// they were drawn last. The handle is that of [`Table::track_scroll`].
+pub fn rows_in_view(scroll: &UniformListScrollHandle) -> Range<usize> {
+    let base = scroll.0.borrow().base_handle.clone();
+    let Some(first) = base.bounds_for_item(0).filter(|it| it.size.height > px(0.)) else {
+        return 0..0;
+    };
+    let (view, top) = (base.bounds(), first.top() + base.offset().y);
+    let at = |y: Pixels| f32::from(y - top) / f32::from(first.size.height);
+    // One that only touches an edge is not seen.
+    let from = (at(view.top()) + 0.001).floor().max(0.) as usize;
+    let to = (at(view.bottom()) - 0.001).ceil().max(0.) as usize;
+    let is_row = |row: &usize| base.bounds_for_item(*row).is_some();
+    from..(from..to).rev().find(is_row).map_or(from, |last| last + 1)
+}
+
 /// The order of the rows by one column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -74,6 +107,7 @@ impl Order {
 #[derive(Clone)]
 pub struct Column {
     title: SharedString,
+    spoken: Option<SharedString>,
     width: Option<f32>,
     is_number: bool,
     sorts: Option<Order>,
@@ -84,6 +118,7 @@ impl Column {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            spoken: None,
             width: None,
             is_number: false,
             sorts: None,
@@ -105,6 +140,13 @@ impl Column {
     /// Lets a click on the title sort by it, the first time in that `order`.
     pub fn sorts(mut self, order: Order) -> Self {
         self.sorts = Some(order);
+        self
+    }
+
+    /// What a screen reader says in place of the title, for example with the order
+    /// of the rows after it: the toolkit has no other way to tell that.
+    pub fn spoken(mut self, text: impl Into<SharedString>) -> Self {
+        self.spoken = Some(text.into());
         self
     }
 
@@ -798,7 +840,12 @@ impl Table {
                 .id((self.id.clone(), at))
                 .test_support()
                 .role(Role::ColumnHeader)
-                .aria_label(column.title.clone())
+                .aria_label(
+                    column
+                        .spoken
+                        .clone()
+                        .unwrap_or_else(|| column.title.clone()),
+                )
                 .aria_column_index(at)
                 .aria_selected(order.is_some())
                 .relative()
