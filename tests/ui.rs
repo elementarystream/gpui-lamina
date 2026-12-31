@@ -1172,10 +1172,17 @@ impl Render for Files {
             vec![name, Cell::element("Retry", button)]
         };
         let columns = [Column::new("Name"), Column::new("").width(100.)];
+        let page = cx.entity();
+        let label = move |at: usize, _: &mut Window, cx: &mut App| {
+            let is_chosen = page.read(cx).chosen.contains(at);
+            // Only for the rows that are drawn.
+            assert!(at < 40, "row {at} is far below the window");
+            format!("file {at}, {}", if is_chosen { "chosen" } else { "waits" })
+        };
         let table = Table::new("table", "Files", columns)
             .rows(50, rows)
             .track_focus(&self.focus)
-            .row_label(|at| format!("file {at}, waits"))
+            .row_label(label)
             .striped()
             .selected_rows(self.chosen.clone())
             .on_select_rows(cx.processor(|this: &mut Self, rows, _, cx| {
@@ -1283,10 +1290,10 @@ fn a_screen_reader_goes_with_the_row_of_the_keys(cx: &mut TestAppContext) {
         let focus = page.read(cx).focus.clone();
         window.focus(&focus, cx);
         settle(window, cx);
-        assert_eq!(read(window), Some(("file 2, waits".into(), true)));
+        assert_eq!(read(window), Some(("file 2, chosen".into(), true)));
         window.press("shift-down", cx);
         settle(window, cx);
-        assert_eq!(read(window), Some(("file 3, waits".into(), true)));
+        assert_eq!(read(window), Some(("file 3, chosen".into(), true)));
         // Also a row that is not chosen any more.
         let options = ClickOptions::new().with_modifiers(Modifiers::secondary_key(cx));
         window.click_with_options("table-row-3", options, cx);

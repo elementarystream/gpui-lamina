@@ -255,7 +255,7 @@ type Rows = Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<Cell>>;
 type Sort = Rc<dyn Fn((usize, Order), &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(Selection, &mut Window, &mut App)>;
 type Movable = Rc<dyn Fn(usize) -> bool>;
-type Label = Rc<dyn Fn(usize) -> SharedString>;
+type Label = Rc<dyn Fn(usize, &mut Window, &mut App) -> SharedString>;
 type Key = Rc<dyn Fn(usize) -> ElementId>;
 type Move = Rc<dyn Fn((Selection, usize), &mut Window, &mut App)>;
 type Resize = Rc<dyn Fn((usize, f32), &mut Window, &mut App)>;
@@ -470,12 +470,14 @@ impl Table {
 
     /// What a screen reader says for a row, before the names of its cells, for
     /// example a sentence with its state. Without it a row has no name, as in
-    /// AppKit.
+    /// AppKit. As [`Self::rows`] it is asked only for the rows that are drawn.
     pub fn row_label<L: Into<SharedString>>(
         mut self,
-        label: impl Fn(usize) -> L + 'static,
+        label: impl Fn(usize, &mut Window, &mut App) -> L + 'static,
     ) -> Self {
-        self.row_label = Some(Rc::new(move |row| label(row).into()));
+        self.row_label = Some(Rc::new(move |row, window, cx| {
+            label(row, window, cx).into()
+        }));
         self
     }
 
@@ -998,6 +1000,7 @@ impl RenderOnce for Table {
                     let inks = Inks::new(is_selected, is_held, &p);
                     let around = Around::row(is_selected && is_held);
                     let cells = around.within(|| rows(at, window, cx));
+                    let label = row_label.as_ref().map(|label| label(at, window, cx));
                     let cells = line(&columns, cells, inks, window);
                     // Chosen rows beside each other are one shape.
                     let joins_last = is_selected && at > 0 && chosen.contains(at - 1);
@@ -1031,7 +1034,7 @@ impl RenderOnce for Table {
                         .role(Role::Row)
                         .aria_row_index(at)
                         .aria_selected(is_selected)
-                        .when_some(row_label.as_ref(), |it, label| it.aria_label(label(at)))
+                        .when_some(label, |it, label| it.aria_label(label))
                         .when(reads == Some(at), |it| it.aria_active_descendant())
                         .relative()
                         .h_full()
