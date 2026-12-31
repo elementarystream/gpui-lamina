@@ -6,8 +6,8 @@
 use super::menu;
 use crate::header::Act;
 use crate::split::{Edges, PANEL_GAP, Wanted};
-use crate::{motion, theme};
-use gpui_kit::{App, AsyncWindowContext, Hsla, Window};
+use crate::theme;
+use gpui_kit::{App, AsyncWindowContext, EntityId, Hsla, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 /// seconds.
 const MOVES: Duration = Duration::from_millis(400);
 
+/// The toolkit draws a window that is not active 30 times a second.
+const SELDOM: Duration = Duration::from_millis(28);
+
 /// The system warns of what is far more.
 const MOST: f32 = 5000.;
 
@@ -28,12 +31,17 @@ thread_local! {
     static PANES: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
 }
 
+struct GroundState {
+    color: RefCell<Retained<NSColor>>,
+    inner: Weak<Inner>,
+}
+
 define_class!(
-    // SAFETY: the method keeps to what NSView expects of it, and the class has
+    // SAFETY: the methods keep to what NSView expects of it, and the class has
     // no `Drop`.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = RefCell<Retained<NSColor>>]
+    #[ivars = GroundState]
     #[name = "GpuiLaminaGround"]
     /// The ground of the contents. The toolkit cannot paint it: the shadow of
     /// the panel falls on it.
@@ -42,8 +50,17 @@ define_class!(
     impl Ground {
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: NSRect) {
-            self.ivars().borrow().setFill();
+            self.ivars().color.borrow().setFill();
             NSBezierPath::fillRect(self.bounds());
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_size(&self, size: NSSize) {
+            // SAFETY: the method of the parent takes the same.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            if let Some(inner) = self.ivars().inner.upgrade() {
+                inner.keep_up();
+            }
         }
     }
 );
@@ -95,8 +112,11 @@ impl Controller {
 }
 
 impl Ground {
-    fn new(color: Retained<NSColor>, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RefCell::new(color));
+    fn new(color: Retained<NSColor>, inner: Weak<Inner>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(GroundState {
+            color: RefCell::new(color),
+            inner,
+        });
         // SAFETY: the initializer of NSView.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -132,7 +152,7 @@ impl Built {
         item.setCanCollapse(true);
         item.setCanCollapseFromWindowResize(false);
         controller.setMinimumThicknessForInlineSidebars(0.);
-        let ground = Ground::new(super::color(color), mtm);
+        let ground = Ground::new(super::color(color), Rc::downgrade(inner), mtm);
         let main = NSSplitViewItem::splitViewItemWithViewController(&part(&ground));
         main.setMinimumThickness(1.);
         controller.addSplitViewItem(&item);
@@ -172,7 +192,7 @@ impl Built {
 
     fn dress(&self, color: Hsla) {
         if self.color.replace(color) != color {
-            self.ground.ivars().replace(super::color(color));
+            self.ground.ivars().color.replace(super::color(color));
             self.ground.setNeedsDisplay(true);
         }
     }
@@ -189,11 +209,13 @@ struct Inner {
     is_waiting: Cell<bool>,
     /// Since when the sidebar goes or comes.
     moves: Cell<Option<Instant>>,
-    /// When the system began to move it, as far as its place tells.
-    began: Cell<Option<Instant>>,
     /// Where the contents began at that time, and where they go.
     from: Cell<f32>,
     to: Cell<f32>,
+    /// The view of the toolkit that has the sidebar.
+    owner: Cell<Option<EntityId>>,
+    /// When the toolkit last drew it.
+    drew: Cell<Option<Instant>>,
     /// Where the contents begin, if that is not where the app wants them.
     off: Cell<Option<f32>>,
 }
@@ -214,7 +236,8 @@ impl Pane {
             built: RefCell::default(),
             is_waiting: Cell::default(),
             moves: Cell::default(),
-            began: Cell::default(),
+            owner: Cell::default(),
+            drew: Cell::default(),
             from: Cell::default(),
             to: Cell::default(),
             off: Cell::default(),
@@ -228,9 +251,11 @@ impl Pane {
 
     /// Makes the sidebar `wanted`. Returns where the parts are if that is
     /// elsewhere, as on the way.
-    pub fn show(&self, wanted: Wanted, act: Option<Act>) -> Option<Edges> {
+    pub fn show(&self, wanted: Wanted, act: Option<Act>, owner: EntityId) -> Option<Edges> {
         let inner = &self.0;
         inner.act.replace(act);
+        inner.owner.set(Some(owner));
+        inner.drew.set(Some(Instant::now()));
         let is_new = inner.wanted.replace(Some(wanted)) != Some(wanted);
         let is_there = inner.is_there();
         if is_there {
@@ -298,6 +323,21 @@ impl Inner {
             .detach();
     }
 
+    /// Draws once more when the sidebar is in its place.
+    fn end_later(self: &Rc<Self>) {
+        let inner = Rc::downgrade(self);
+        self.cx
+            .spawn(async move |cx| {
+                let pause = MOVES + Duration::from_millis(20);
+                cx.background_executor().timer(pause).await;
+                if inner.upgrade().is_some_and(|it| it.is_there()) {
+                    // The window can be gone.
+                    let _ = cx.update(|window, _| window.refresh());
+                }
+            })
+            .detach();
+    }
+
     /// Not while the toolkit is at work.
     fn build(self: &Rc<Self>) {
         let Some(wanted) = self.wanted.get() else {
@@ -320,33 +360,39 @@ impl Inner {
         });
     }
 
-    /// Where the contents begin in the next frame. What the toolkit draws is on
-    /// screen one frame after what the system moves, so this looks ahead.
+    /// The system has just moved the sidebar. The toolkit draws before that is
+    /// on the screen, and then both get there at once.
+    fn keep_up(&self) {
+        let Some(owner) = self.owner.get().filter(|_| self.moves.get().is_some()) else {
+            return;
+        };
+        // Not while the app is at work. Then the next frame is a little late.
+        let is_on = self.cx.clone().update(|window, cx| {
+            // The toolkit would put off what comes sooner.
+            let is_soon = !window.is_window_active()
+                && self.drew.get().is_some_and(|it| it.elapsed() < SELDOM);
+            if !is_soon {
+                cx.notify(owner);
+            }
+            !is_soon
+        });
+        if is_on.unwrap_or(false) {
+            self.view.setNeedsDisplay(true);
+        }
+    }
+
+    /// Where the parts are while the sidebar goes or comes.
     fn on_the_way(&self, built: &Built) -> Edges {
         // It turns round only on the next turn.
         let shut = built.item.isCollapsed();
-        let (from, edge) = (self.from.get(), built.edge());
-        let to = if shut { 0. } else { self.to.get() };
+        let content = built.edge();
         // The system has a sidebar that comes back before it was away in its
         // place at once, and moves only the contents.
-        let edges = |content| Edges {
-            sidebar: if !shut && from > 0. { to } else { content },
+        let is_whole = !shut && self.from.get() > 0.;
+        Edges {
+            sidebar: if is_whole { self.to.get() } else { content },
             content,
-        };
-        let way = (edge - from) / (to - from);
-        if !way.is_finite() || way <= 0. {
-            return edges(edge);
         }
-        let now = Instant::now();
-        // The system may not have moved yet for this frame, but it is never
-        // ahead.
-        let start = now.checked_sub(motion::slid_at(way)).unwrap_or(now);
-        let start = self.began.get().map_or(start, |it| it.min(start));
-        self.began.set(Some(start));
-        let screen = self.view.window().and_then(|it| it.screen());
-        let rate = screen.map_or(60, |it| it.maximumFramesPerSecond()).max(30);
-        let ahead = Duration::from_secs_f64(1. / rate as f64);
-        edges(from + (to - from) * motion::slid(now + ahead - start))
     }
 
     /// Whether the sidebar came to the end of its way.
@@ -356,7 +402,7 @@ impl Inner {
         };
         // At the edge of its way already in the first moment, it may still go
         // the other way.
-        let has_begun = self.began.get().is_some();
+        let has_begun = since.elapsed() > MOVES / 4;
         let built = self.built.borrow();
         let edge = built.as_ref().map(Built::edge);
         let is_near = edge.is_some_and(|it| (it - self.to.get()).abs() < 0.5);
@@ -389,7 +435,6 @@ impl Inner {
                 built.item.setCollapsed(wanted.shut);
             } else {
                 self.moves.set(Some(Instant::now()));
-                self.began.take();
                 self.from.set(built.edge());
                 self.to.set(if wanted.shut { 0. } else { wanted.width });
                 if !wanted.shut {
@@ -399,6 +444,9 @@ impl Inner {
                     built.controller.view().layoutSubtreeIfNeeded();
                 }
                 built.controller.slide();
+                // It may have put some of it in its place at once.
+                self.keep_up();
+                self.end_later();
             }
         }
         if self.moves.get().is_none() {

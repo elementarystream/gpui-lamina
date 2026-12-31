@@ -4,6 +4,15 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+### Added
+
+- `Split::by_room` takes a function for the contents, which gets the room and the measures of a card in each picture, also while the sidebar goes or comes.
+- `Split::carded` for contents that are such a card: the line under the header comes and goes with the sidebar.
+
+### Fixed
+
+- On macOS 26 the contents, and native views in them, stay exactly beside the sidebar while it goes or comes, also where the app draws slowly.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added

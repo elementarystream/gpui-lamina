@@ -2,7 +2,7 @@
 
 use crate::header::Act;
 use crate::split::{Edges, Wanted};
-use gpui_kit::{App, Window};
+use gpui_kit::{App, EntityId, Window};
 
 /// There is none, since [`super::header::available`] says so.
 #[derive(Clone)]
@@ -13,7 +13,7 @@ impl Pane {
         None
     }
 
-    pub fn show(&self, _: Wanted, _: Option<Act>) -> Option<Edges> {
+    pub fn show(&self, _: Wanted, _: Option<Act>, _: EntityId) -> Option<Edges> {
         match *self {}
     }
 

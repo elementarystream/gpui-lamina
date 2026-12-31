@@ -18,8 +18,9 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, AppContext as _, Context, CursorStyle, DragMoveEvent, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    RenderOnce, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window,
+    container_query, div, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -44,6 +45,13 @@ const ABOVE: f32 = 8.;
 
 type Resize = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type LayOut = Box<dyn FnOnce(Room, &mut Window, &mut App) -> AnyElement>;
+
+/// What is beside the sidebar.
+enum Content {
+    Made(AnyElement),
+    ByRoom(LayOut),
+}
 
 /// A header, a sidebar and the contents beside it. It fills the window, whose
 /// view paints nothing under it: the ground of both parts is that of the
@@ -57,11 +65,12 @@ pub struct Split {
     id: SharedString,
     header: Header,
     sidebar: AnyElement,
-    content: AnyElement,
+    content: Content,
     width: f32,
     limits: (f32, f32),
     shut: bool,
     line: Option<bool>,
+    carded: bool,
     usual: Option<f32>,
     keys: Option<SharedString>,
     resize: Option<Resize>,
@@ -82,15 +91,32 @@ impl Split {
             id: id.into(),
             header,
             sidebar: sidebar.into_any_element(),
-            content: content.into_any_element(),
+            content: Content::Made(content.into_any_element()),
             width: WIDTH,
             limits: LIMITS,
             shut: false,
             line: None,
+            carded: false,
             usual: None,
             keys: None,
             resize: None,
             toggle: None,
+        }
+    }
+
+    /// The same, with contents that are laid out by numbers. `content` gets the
+    /// room that there is in each picture, also while the sidebar goes or comes.
+    pub fn by_room<E: IntoElement>(
+        id: impl Into<SharedString>,
+        header: Header,
+        sidebar: impl IntoElement,
+        content: impl FnOnce(Room, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        let content: LayOut =
+            Box::new(|room, window, cx| content(room, window, cx).into_any_element());
+        Self {
+            content: Content::ByRoom(content),
+            ..Self::new(id, header, sidebar, div())
         }
     }
 
@@ -140,6 +166,14 @@ impl Split {
         self
     }
 
+    /// Whether the contents are a card that stands as [`Room::card`] says. The
+    /// line between it and the header then comes and goes with the sidebar, and
+    /// [`Self::line`] is for the other contents of the app.
+    pub fn carded(mut self, carded: bool) -> Self {
+        self.carded = carded;
+        self
+    }
+
     /// Shows the button that hides the sidebar, and gets whether it is to be
     /// shut. A drag far beyond the least width does the same.
     pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -172,13 +206,25 @@ impl Card {
     }
 }
 
+/// The room for the contents of a [`Split`] in one picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Room {
+    /// All below the header, from the sidebar to the edge of the window.
+    pub size: Size<Pixels>,
+    /// How a card stands in it. That is something between both kinds of
+    /// [`Split::card`] while the sidebar goes or comes.
+    pub card: Card,
+}
+
 /// What an app needs that lays its contents out by numbers. They are not the
 /// same for the panel of the system and for a drawn sidebar, so an app asks for
 /// them and has no cases of its own.
 impl Split {
     /// That of a picture that fills the contents: a card with the corners of the
-    /// panel of the system beside that, and up to the edges elsewhere. An app
-    /// with such a card has [`Self::line`] for it: `line(card.is_flush())`.
+    /// panel of the system beside that, and up to the edges elsewhere. This is
+    /// for a sidebar at rest. A [`Room`] has it for each picture, and
+    /// [`Self::carded`] gives the header the line for it.
     pub fn card(shut: bool) -> Card {
         match is_native() && !shut {
             true => Card {
@@ -294,6 +340,20 @@ struct Place {
     content: f32,
 }
 
+impl Place {
+    /// How a card stands in the contents, here also on the way.
+    fn card(&self, is_panel: bool) -> Card {
+        if !is_panel {
+            return Card::default();
+        }
+        let part = (self.content / (self.width + PANEL_GAP)).clamp(0., 1.);
+        Card {
+            gap: PANEL_GAP * part,
+            corner: PANEL_RADIUS * part,
+        }
+    }
+}
+
 /// What a sidebar of the system has to be.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Wanted {
@@ -334,11 +394,12 @@ impl Split {
             still: cx.reduce_motion(),
             ground: palette(cx).bg,
         };
-        let edges = pane.show(wanted, act.filter(|_| !header.disabled));
+        let edges = pane.show(
+            wanted,
+            act.filter(|_| !header.disabled),
+            window.current_view(),
+        );
         let is_moving = pane.moves();
-        if is_moving {
-            window.request_animation_frame();
-        }
         let rest = if self.shut { 0. } else { self.width };
         let edges = edges.unwrap_or(Edges::both(rest));
         // The panel can be wider for a moment, and narrower in a narrow window.
@@ -443,11 +504,24 @@ impl RenderOnce for Split {
         };
         let mut header = std::mem::replace(&mut self.header, Header::new(""));
         header.line = self.line;
-        let shown = match pane {
+        let is_carded = self.carded;
+        let mut shown = match pane {
             Some(pane) => self.native(pane, header, window, cx),
             None => self.drawn(header, window, cx),
         };
         let place = shown.place;
+        let card = place.card(shown.is_panel);
+        if is_carded {
+            shown.header.line = Some(card.is_flush());
+        }
+        let content = match self.content {
+            Content::Made(content) => content,
+            Content::ByRoom(lay_out) => {
+                container_query(move |size, window, cx| lay_out(Room { size, card }, window, cx))
+                    .size_full()
+                    .into_any_element()
+            }
+        };
         // What is under the panel does not show through it.
         let under = (place.sidebar + place.width - place.content).max(0.);
         let content = div()
@@ -464,7 +538,7 @@ impl RenderOnce for Split {
                     .bottom_0()
                     .left(px(-under))
                     .right_0()
-                    .child(self.content),
+                    .child(content),
             );
         let content = div().relative().flex_1().min_h(px(0.)).child(content);
         let main = div()
@@ -620,6 +694,21 @@ mod tests {
         assert_eq!(split().width(f32::NAN).width, WIDTH);
         assert_eq!(split().limits(50., 60.).limits, (LEAST, LEAST));
         assert_eq!(split().limits(f32::NAN, f32::INFINITY).limits, LIMITS);
+    }
+
+    #[test]
+    fn a_card_comes_and_goes_with_the_panel() {
+        let at = |content| Place {
+            sidebar: 0.,
+            width: 240. - PANEL_GAP,
+            content,
+        };
+        assert_eq!(at(240.).card(true).gap, PANEL_GAP);
+        assert_eq!(at(240.).card(true).corner, PANEL_RADIUS);
+        assert_eq!(at(60.).card(true).corner, PANEL_RADIUS / 4.);
+        assert!(!at(1.).card(true).is_flush());
+        assert!(at(0.).card(true).is_flush());
+        assert!(at(240.).card(false).is_flush());
     }
 
     #[test]

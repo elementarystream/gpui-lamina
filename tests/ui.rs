@@ -20,9 +20,11 @@ use gpui_lamina::table::{Cell, Column, HEADER, Order, row_bounds, rows_in_view};
 use gpui_lamina::{
     Alert, Button, Checkbox, Entry, Graph, GraphRow, Header, HeaderButton, HeaderPanel,
     HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, MenuHandle,
-    Moment, Notice, Plot, Popover, PopupButton, RadioGroup, Segmented, Selection, Sheet, Slider,
-    Spinner, Split, Stepper, Switch, TabStops, Table, TextField, set_tab_stops, sheet, tabs_to_all,
+    Moment, Notice, Plot, Popover, PopupButton, RadioGroup, Room, Segmented, Selection, Sheet,
+    Slider, Spinner, Split, Stepper, Switch, TabStops, Table, TextField, set_tab_stops, sheet,
+    tabs_to_all,
 };
+use std::cell::RefCell;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -825,6 +827,69 @@ impl Render for Divided {
                 })),
         )
     }
+}
+
+/// A window whose contents follow the room beside the sidebar.
+struct Fitted {
+    is_shut: bool,
+    rooms: Rc<RefCell<Vec<Room>>>,
+}
+
+impl Render for Fitted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let rooms = self.rooms.clone();
+        let split = Split::by_room("split", Header::new("header"), div(), move |room, _, _| {
+            rooms.borrow_mut().push(room);
+            div()
+                .id("fitted")
+                .test_support()
+                .w(room.size.width)
+                .h(px(20.))
+        });
+        let split = split.width(200.).carded(true).shut(self.is_shut);
+        div().size_full().child(split)
+    }
+}
+
+#[gpui_kit::test]
+fn contents_get_the_room_of_each_picture(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+    });
+    let rooms = Rc::<RefCell<Vec<Room>>>::default();
+    let mut page = None;
+    let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+        let rooms = rooms.clone();
+        let is_shut = false;
+        let view = cx.new(|_| Fitted { is_shut, rooms });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let page = page.unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let last = rooms.take().pop().unwrap();
+        assert_eq!(last.size, size(px(600.), px(348.)));
+        assert!(last.card.is_flush());
+        let place = window.find("fitted").bounds();
+        assert_eq!((place.left(), place.size.width), (px(200.), px(600.)));
+        page.update(cx, |it, cx| {
+            it.is_shut = true;
+            cx.notify();
+        });
+        for _ in 0..100 {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let widths: Vec<_> = rooms.take().iter().map(|it| it.size.width).collect();
+        let is_between = |it: &&_| px(600.) < **it && **it < px(800.);
+        assert!(widths.iter().filter(is_between).count() > 3, "{widths:?}");
+        assert!(widths.is_sorted(), "{widths:?}");
+        assert_eq!(widths.last(), Some(&px(800.)));
+    })
+    .unwrap();
 }
 
 /// The second press of two at one place.
