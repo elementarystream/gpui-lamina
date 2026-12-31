@@ -6,7 +6,7 @@ use crate::theme::Palette;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, InteractiveElement as _, ParentElement as _, Pixels, Point, ScrollHandle,
+    App, Div, ElementId, InteractiveElement as _, ParentElement as _, Pixels, Point, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use std::time::Instant;
@@ -26,15 +26,22 @@ struct Moved {
     held: bool,
 }
 
-/// Lies over what `scroll` scrolls, in an element of its size.
-pub(crate) fn bar(scroll: &ScrollHandle, p: &Palette, window: &mut Window, cx: &mut App) -> Div {
+/// Lies over what `scroll` scrolls, in an element of its size. Each needs its
+/// own `id`: two with one would each take the other's place for a movement.
+pub(crate) fn bar(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
     let layer = div().absolute().inset_0();
     if scroll.max_offset().y <= px(0.) {
         return layer;
     }
     let hides = cx.should_auto_hide_scrollbars();
     let offset = scroll.offset();
-    let moved = window.use_keyed_state("scroll-moved", cx, |_, _| Moved {
+    let moved = window.use_keyed_state(id, cx, |_, _| Moved {
         offset,
         since: Instant::now(),
         held: false,

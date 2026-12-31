@@ -248,7 +248,10 @@ impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // There can be another sheet beside it, which lies above.
         let id = ElementId::from(&self.focus);
-        let sheet = window.with_id(id.clone(), |window| self.shown(window, cx));
+        // Also over a chosen row it has a ground of its own.
+        let around = Around::no_row();
+        let sheet = around.within(|| window.with_id(id.clone(), |window| self.shown(window, cx)));
+        let sheet = Within(around, sheet);
         div().id(id).absolute().inset_0().child(sheet)
     }
 }
@@ -496,6 +499,7 @@ fn over_window(
     let around = Around {
         is_native: true,
         goes,
+        on_accent: false,
     };
     let sheet = Within(around, sheet.into_any_element());
     let layer = Layer {
@@ -555,7 +559,7 @@ fn scrolling(body: Vec<AnyElement>, p: &Palette, window: &mut Window, cx: &mut A
         .flex_col()
         .min_h_0()
         .child(scrolls)
-        .child(scroll::bar(&scroll, p, window, cx))
+        .child(scroll::bar("scroll-moved", &scroll, p, window, cx))
         .children(line)
         .into_any_element()
 }

@@ -2,6 +2,7 @@
 //! buttons, text fields and steppers. Each shows the value that it gets and
 //! gives a new one to its handler.
 
+use crate::Glyph;
 use crate::around;
 use crate::baseline::Line;
 use crate::control::{self, Part, bezel, focus_ring};
@@ -240,6 +241,7 @@ pub struct Choice<T> {
     pub value: T,
     pub label: SharedString,
     pub note: Option<SharedString>,
+    icon: Option<Glyph>,
     disabled: bool,
     tip: Option<SharedString>,
     spoken: Option<SharedString>,
@@ -253,6 +255,7 @@ impl<T> Choice<T> {
             value,
             label: label.into(),
             note: None,
+            icon: None,
             disabled: false,
             tip: None,
             spoken: None,
@@ -265,6 +268,12 @@ impl<T> Choice<T> {
     /// segment.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// Before the label in a pop-up button and in its menu.
+    pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -311,9 +320,11 @@ macro_rules! chooser {
             choices: Vec<Choice<T>>,
             chosen: T,
             disabled: bool,
-            // Only a segmented control has it.
+            // Only a segmented control has these.
             #[allow(dead_code)]
             is_even: bool,
+            #[allow(dead_code)]
+            is_round: bool,
             // Only a radio group has these.
             #[allow(dead_code)]
             is_mono: bool,
@@ -341,6 +352,7 @@ macro_rules! chooser {
                     chosen,
                     disabled: false,
                     is_even: false,
+                    is_round: false,
                     is_mono: false,
                     columns: 1,
                     width: None,
@@ -360,6 +372,12 @@ impl<T: Copy + PartialEq + 'static> Segmented<T> {
     /// Fills the width of its parent with segments of the same width.
     pub fn even(mut self) -> Self {
         self.is_even = true;
+        self
+    }
+
+    /// With round ends, as AppKit has it with the border shape of a capsule.
+    pub fn capsule(mut self) -> Self {
+        self.is_round = true;
         self
     }
 }
@@ -389,11 +407,14 @@ impl<T: Copy + PartialEq + 'static> PopupButton<T> {
 
 /// The choice that Tab stops at: the chosen one, or the first that can be.
 fn stop_of<T: PartialEq>(choices: &[Choice<T>], chosen: T) -> usize {
-    let at = choices.iter().position(|it| it.value == chosen);
-    let first = || choices.iter().position(|it| !it.disabled);
-    at.filter(|it| !choices[*it].disabled)
-        .or_else(first)
-        .unwrap_or(0)
+    let off: Vec<_> = choices.iter().map(|it| it.disabled).collect();
+    stop_at(choices.iter().position(|it| it.value == chosen), &off)
+}
+
+/// The same of choices of which some are off.
+pub(crate) fn stop_at(chosen: Option<usize>, off: &[bool]) -> usize {
+    let first = || off.iter().position(|it| !it);
+    chosen.filter(|it| !off[*it]).or_else(first).unwrap_or(0)
 }
 
 /// The next choice from the one `at` that can be chosen, so many further each
@@ -408,7 +429,7 @@ fn step_to(can: &[bool], at: usize, by: isize) -> Option<usize> {
 
 /// Moves the choice, and the keyboard with it, from the one `at` to another
 /// one. Those without a focus cannot be chosen.
-fn arrow_keys<T: Copy + 'static>(
+pub(crate) fn arrow_keys<T: Copy + 'static>(
     choices: Vec<(T, Option<FocusHandle>)>,
     at: usize,
     columns: usize,
@@ -485,7 +506,12 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for RadioGroup<T> {
 impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
+        let radius = match self.is_round {
+            true => control::HEIGHT / 2.,
+            false => control::RADIUS,
+        };
         let mut track = bezel(div(), &p)
+            .rounded(px(radius))
             .id(self.id.clone())
             .test_support()
             .role(Role::RadioGroup)
@@ -528,7 +554,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                 .id(id)
                 .test_support()
                 .track_focus(&focus)
-                .when(ring, |it| it.child(focus_ring(control::RADIUS, &p)))
+                .when(ring, |it| it.child(focus_ring(radius, &p)))
                 .role(Role::RadioButton)
                 .aria_label(spoken)
                 .aria_selected(on)
@@ -543,7 +569,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                 .items_center()
                 .justify_center()
                 .px(px(10.))
-                .rounded(px(control::RADIUS))
+                .rounded(px(radius))
                 .whitespace_nowrap()
                 .text_color(ink)
                 .when(on, |it| {
@@ -557,7 +583,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for Segmented<T> {
                     it.active(|style| style.bg(pressed(on)))
                         .on_click(move |_, window, cx| change(choice.value, window, cx))
                 })
-                .child(control::label(choice.label, 1., window, cx))
+                .child(control::label(choice.label, size::BASE, 1., window, cx))
                 .children(choice.note.map(|note| {
                     div()
                         .ml(px(5.))
@@ -585,6 +611,7 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for PopupButton<T> {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let chosen = self.choices.iter().find(|it| it.value == self.chosen);
         let face = chosen.map(|it| it.label.clone()).unwrap_or_default();
+        let icon = chosen.and_then(|it| it.icon.clone());
         let entries = self.choices.into_iter().flat_map(|choice| {
             let change = self.change.clone();
             let entry = Entry::new(choice.label, move |window, cx| {
@@ -592,6 +619,10 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for PopupButton<T> {
             })
             .checked(choice.value == self.chosen)
             .disabled(choice.disabled);
+            let entry = match choice.icon {
+                Some(icon) => entry.icon(icon),
+                None => entry,
+            };
             let entry = match choice.tip {
                 Some(text) => entry.tip(text),
                 None => entry,
@@ -599,7 +630,12 @@ impl<T: Copy + PartialEq + 'static> RenderOnce for PopupButton<T> {
             let line = choice.is_separated.then(Entry::separator);
             line.into_iter().chain([entry])
         });
-        MenuButton::new(self.id, face, entries.collect::<Vec<_>>())
+        let button = MenuButton::new(self.id, face, entries.collect::<Vec<_>>());
+        let button = match icon {
+            Some(icon) => button.icon(icon),
+            None => button,
+        };
+        button
             .spoken(self.label)
             .disabled(self.disabled)
             .width_or_not(self.width)
@@ -730,7 +766,8 @@ impl TextField {
 
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = palette(cx);
+        // Also in a chosen row it has a ground of its own.
+        let p = theme(cx).palette;
         let focused = !self.disabled && self.input.focus_handle(cx).is_focused(window);
         select_on_entry(&self.input, focused, window, cx);
         let (height, text_size, line) = match self.is_small {
@@ -779,7 +816,7 @@ impl RenderOnce for TextField {
                 .when_some(self.content_type, Input::content_type)
                 .into_any_element(),
         };
-        control::field(focused && around::is_active(window), &p)
+        around::takes_press(control::field(focused && around::is_active(window), &p))
             .when(self.is_wrong, |it| {
                 it.child(control::wrong_edge(control::RADIUS, &p))
             })
@@ -825,7 +862,7 @@ impl TextArea {
 
 impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = palette(cx);
+        let p = theme(cx).palette;
         let focused = !self.disabled && self.input.focus_handle(cx).is_focused(window);
         let text = match self.disabled {
             true => {
@@ -848,7 +885,7 @@ impl RenderOnce for TextArea {
                 .aria_label(self.label)
                 .into_any_element(),
         };
-        control::field(focused && around::is_active(window), &p)
+        around::takes_press(control::field(focused && around::is_active(window), &p))
             .w_full()
             .h(px(self.height))
             .px(px(2.))
@@ -950,7 +987,8 @@ impl RenderOnce for Stepper {
             .child(div().w(px(14.)).h(px(1.)).bg(p.control_rule))
             .child(self.arrow(false, window, cx))
             .when(self.disabled, |it| it.bg(p.control_disabled));
-        div()
+        // Also between the arrows.
+        around::takes_press(div())
             .flex()
             .flex_none()
             .items_center()

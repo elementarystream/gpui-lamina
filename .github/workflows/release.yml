@@ -1,5 +1,6 @@
-# Publishes the crate to crates.io when a version tag (v<version>) is pushed, after
-# the CI jobs passed. The publish job runs in the `crates-io` environment.
+# Publishes the crate to crates.io when a version tag (v<version>) is pushed. The CI
+# must have passed for that commit on `main` before; it does not run again. The
+# publish job runs in the `crates-io` environment.
 # Authentication: crates.io trusted publishing if the repository variable
 # CRATES_IO_TRUSTED_PUBLISHING is `true`, otherwise the secret CARGO_REGISTRY_TOKEN.
 # Then a GitHub release is created for the tag, with the notes that CHANGELOG.md has
@@ -17,18 +18,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   publish:
-    needs: ci
     runs-on: ubuntu-24.04
     environment: crates-io
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+      - name: Check that the CI passed for this commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          passed="$(gh api "$runs?branch=main&event=push&status=success&head_sha=$commit" --jq .total_count)"
+          if ! [ "$passed" -ge 1 ]; then
+            echo "the CI has not passed for $commit on main; run this again once it has" >&2
+            exit 1
+          fi
       - run: rustup toolchain install
       - name: Check that the tag matches the version
         run: |
@@ -46,7 +55,7 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          # A run that failed later can be run again. The CI jobs have built the package.
+          # A run that failed later can be run again. The CI has built the package.
           if curl -sf -o /dev/null -A "$GITHUB_REPOSITORY release workflow" \
             "https://crates.io/api/v1/crates/gpui-lamina/${GITHUB_REF_NAME#v}"; then
             echo "$GITHUB_REF_NAME is on crates.io already"

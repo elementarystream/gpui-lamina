@@ -381,6 +381,21 @@ pub(crate) fn room_left(since: Duration) -> Option<f32> {
     (since < seconds(LENGTH)).then_some(left)
 }
 
+/// How long a sidebar goes or comes, in thousandths of a second.
+const SLIDE: f32 = 250.;
+
+/// How far a sidebar has gone or come.
+pub(crate) fn slid(since: Duration) -> f32 {
+    swing(part(since, SLIDE))
+}
+
+/// When a sidebar was that far: [`slid`] the other way round.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn slid_at(way: f32) -> Duration {
+    let part = (1. - 2. * way.clamp(0., 1.)).acos() / std::f32::consts::PI;
+    Duration::from_secs_f32(part * SLIDE / 1000.)
+}
+
 /// How far a search field of a header has opened or closed.
 pub(crate) fn unfolded(since: Duration) -> f32 {
     const LENGTH: f32 = 200.;
@@ -560,6 +575,19 @@ mod tests {
             let spring = Spring(20., held);
             assert_eq!(spring.at(0.), 0.);
             assert!((spring.at(1.) - 1.).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_sidebar_slides_as_that_of_the_system() {
+        // Of a way of 296 points.
+        let system = [
+            8., 21., 39., 63., 92., 124., 158., 191., 222., 248., 268., 283., 292., 296.,
+        ];
+        let system = system.map(|it: f32| it / 296.);
+        follows(&system, 1.7, 0.03, slid);
+        for way in [0., 0.1, 0.5, 0.9, 1.] {
+            assert!((slid(slid_at(way)) - way).abs() < 0.001);
         }
     }
 

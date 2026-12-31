@@ -1,5 +1,6 @@
 //! A bar and a ring that fill while work goes on.
 
+use crate::sign::Tone;
 use crate::theme::{Palette, palette};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +17,8 @@ pub struct ProgressBar {
     id: ElementId,
     label: SharedString,
     part: Option<f32>,
+    tone: Tone,
+    height: f32,
 }
 
 impl ProgressBar {
@@ -31,34 +34,52 @@ impl ProgressBar {
             id: id.into(),
             label: label.into(),
             part: part.map(|it| it.clamp(0., 1.)),
+            tone: Tone::Accent,
+            height: HEIGHT,
         }
+    }
+
+    /// The colour of a state, for example [`Tone::Warning`] while it is paused
+    /// or [`Tone::Danger`] after it failed.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    /// A height in points; without this it is 6. That of a large one of macOS
+    /// is 8.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height.max(1.);
+        self
     }
 }
 
 impl RenderOnce for ProgressBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
+        let radius = px(self.height / 2.);
+        let color = match self.tone {
+            Tone::Neutral => p.text3,
+            Tone::Accent => p.accent,
+            Tone::Ok => p.ok,
+            Tone::Warning => p.warn,
+            Tone::Danger => p.err,
+        };
         div()
             .id(self.id)
             .test_support()
             .role(Role::ProgressIndicator)
             .aria_label(self.label)
             .w_full()
-            .h(px(HEIGHT))
+            .h(px(self.height))
             .flex_none()
-            .rounded(px(HEIGHT / 2.))
+            .rounded(radius)
             .bg(p.track)
             .when_some(self.part, |it, part| {
                 it.aria_numeric_value(part.into())
                     .aria_min_numeric_value(0.)
                     .aria_max_numeric_value(1.)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(part))
-                            .rounded(px(HEIGHT / 2.))
-                            .bg(p.accent),
-                    )
+                    .child(div().h_full().w(relative(part)).rounded(radius).bg(color))
             })
     }
 }

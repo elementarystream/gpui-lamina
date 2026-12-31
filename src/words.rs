@@ -29,6 +29,9 @@ pub struct Words {
     pub clear: SharedString,
     /// The button of a drawn header for the buttons that have no room.
     pub more: SharedString,
+    /// The button of a drawn [`crate::Split`].
+    pub hide_sidebar: SharedString,
+    pub show_sidebar: SharedString,
     /// The three of [`crate::WindowControls`], for a screen reader.
     pub close: SharedString,
     pub minimize: SharedString,
@@ -70,6 +73,8 @@ impl Default for Words {
             choose: "Choose: {}".into(),
             clear: "Clear".into(),
             more: "More".into(),
+            hide_sidebar: "Hide Sidebar".into(),
+            show_sidebar: "Show Sidebar".into(),
             close: "Close".into(),
             minimize: "Minimize".into(),
             zoom: "Zoom".into(),

@@ -13,6 +13,8 @@ use gpui_kit::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
+const SMALL_RADIUS: f32 = 5.;
+
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub struct Button {
     icon: Option<Glyph>,
     icon_only: bool,
     large: bool,
+    small: bool,
     scale: f32,
     width: Option<f32>,
     grows: bool,
@@ -51,6 +54,7 @@ impl Button {
             icon: None,
             icon_only: false,
             large: false,
+            small: false,
             scale: 1.,
             width: None,
             grows: false,
@@ -109,6 +113,12 @@ impl Button {
         self
     }
 
+    /// As the small one of macOS, for the rows of a [`crate::Table`].
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -147,9 +157,15 @@ impl RenderOnce for Button {
             true => (p.control_disabled, p.text_disabled),
             false => (fill, text),
         };
-        let (height, radius) = match self.large {
-            true => (control::LARGE, control::LARGE / 2.),
-            false => (control::HEIGHT, control::RADIUS),
+        let (height, radius) = match (self.large, self.small) {
+            (true, _) => (control::LARGE, control::LARGE / 2.),
+            (_, true) => (control::SMALL, SMALL_RADIUS),
+            _ => (control::HEIGHT, control::RADIUS),
+        };
+        let (room, text_size) = match (self.large, self.small) {
+            (true, _) => (14., size::BASE),
+            (_, true) => (10., size::CAPTION),
+            _ => (12., size::BASE),
         };
         let scale = self.scale;
         let radius = radius * scale;
@@ -176,15 +192,21 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .h(px(height * scale))
-            .px(px(if self.large { 14. } else { 12. } * scale))
+            .px(px(room * scale))
             .rounded(px(radius))
             .bg(fill)
-            .text_size(px(size::BASE * scale))
+            .text_size(px(text_size * scale))
             .text_color(text)
             .whitespace_nowrap()
             .children(icon)
             .when(!alone, |it| {
-                it.child(control::label(self.label.clone(), scale, window, cx))
+                it.child(control::label(
+                    self.label.clone(),
+                    text_size,
+                    scale,
+                    window,
+                    cx,
+                ))
             })
             .when_some(self.tip.or(alone.then_some(self.label)), |it, text| {
                 it.tooltip(tip(text))

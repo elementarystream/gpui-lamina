@@ -3,17 +3,22 @@
 //! about 6 points.
 
 use crate::around;
-use crate::theme::{Palette, size, theme};
+use crate::theme::{Palette, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font, FontWeight,
-    Global, Hsla, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, ParentElement as _,
-    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
-    WeakFocusHandle, Window, black, canvas, div, hsla, point, px, transparent_black, white,
+    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
+    FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
+    Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _, PathBuilder,
+    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, WeakFocusHandle,
+    Window, black, canvas, div, hsla, point, px, transparent_black, white,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub const HEIGHT: f32 = 24.;
 pub const LARGE: f32 = 28.;
+/// Of a small button, for the rows of a table.
+pub const SMALL: f32 = 20.;
 pub const RADIUS: f32 = 6.;
 /// The side of a check box or radio button.
 pub const TOGGLE: f32 = 16.;
@@ -174,10 +179,29 @@ pub(crate) fn glass_shadow(p: &Palette) -> Vec<BoxShadow> {
 /// What an icon or a word in a capsule is drawn in.
 pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
     match (disabled, around::is_active(window)) {
-        (true, _) => p.text_disabled,
+        (true, true) => p.text_disabled,
+        (true, false) => p.overlay(0.108, 0.17),
         (false, true) => p.control_text,
         (false, false) => p.overlay(0.26, 0.278),
     }
+}
+
+/// Lets a press on what is at the top of a window move that. The system does so
+/// only with its own title bar.
+pub(crate) fn window_drag(row: Div) -> Div {
+    let held = Rc::new(Cell::new(false));
+    let moved = held.clone();
+    row.on_mouse_down(MouseButton::Left, move |event, window, _| {
+        match event.click_count {
+            2 => window.titlebar_double_click(),
+            _ => held.set(true),
+        }
+    })
+    .on_mouse_move(move |event, window, _| {
+        if moved.take() && event.dragging() {
+            window.start_window_move();
+        }
+    })
 }
 
 /// How far down the shadow of what floats lies, its blur and its strength.
@@ -387,8 +411,8 @@ pub(crate) fn text_lines(
 
 /// A label in the middle of a whole number of points, as AppKit places it.
 /// `scale` is that of an alert which comes or goes.
-pub(crate) fn label(text: SharedString, scale: f32, window: &Window, cx: &App) -> Div {
-    let width = text_width(&text, size::BASE, FontWeight::NORMAL, window, cx);
+pub(crate) fn label(text: SharedString, size: f32, scale: f32, window: &Window, cx: &App) -> Div {
+    let width = text_width(&text, size, FontWeight::NORMAL, window, cx);
     let left = label_left(width.into());
     div()
         .w(width.ceil() * scale)
@@ -494,6 +518,8 @@ const MENU_ARROW: Points = [(1., 8.45), (4.65, 12.3), (1., 16.15)];
 const DOWN: Points = [(0.9, 0.9), (3.75, 3.6), (6.6, 0.9)];
 const TITLE_DOWN: Points = [(0.7, 0.7), (4., 3.9), (7.3, 0.7)];
 const STEP_DOWN: Points = [(1.4, 1.), (6.2, 6.), (11., 1.)];
+const ORDER_UP: Points = [(0.6, 3.5), (3.5, 0.6), (6.4, 3.5)];
+const ORDER_DOWN: Points = [(0.6, 0.6), (3.5, 3.5), (6.4, 0.6)];
 
 /// Lines with round ends. The icons are too thin for the marks of controls.
 fn mark(
@@ -551,6 +577,26 @@ pub(crate) fn menu_arrow(color: Hsla) -> impl IntoElement {
 /// The arrow of a button in a toolbar that opens a menu.
 pub(crate) fn down_arrow(color: Hsla) -> impl IntoElement {
     mark(&[DOWN], (7.5, 4.5), 1.5, color)
+}
+
+/// The mark of the column by which a table is sorted.
+pub(crate) fn order_arrow(up: bool, color: Hsla) -> impl IntoElement {
+    let lines = if up { &[ORDER_UP] } else { &[ORDER_DOWN] };
+    mark(lines, (7., 4.1), 1.2, color)
+}
+
+const TNUM: FontFeatureTag = FontFeatureTag::expect_valid(*b"tnum");
+
+/// The medium weight. That of the font of macOS is a little over 500, for which
+/// GPUI takes the regular one.
+pub(crate) const MEDIUM: FontWeight = match cfg!(target_os = "macos") {
+    true => FontWeight(510.),
+    false => FontWeight::MEDIUM,
+};
+
+/// Digits of the same width, for numbers under each other.
+pub(crate) fn digits() -> FontFeatures {
+    FontFeatures::new([(TNUM, 1)])
 }
 
 /// The arrow of a title that opens something.

@@ -1,18 +1,20 @@
-//! What a component can know of the sheet that it is in.
+//! What a component can know of the sheet or the row that it is in.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    Pixels, Window,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
+    InteractiveElement, LayoutId, MouseButton, Pixels, Window,
 };
 use std::cell::Cell;
 
-/// What there is to know of the sheet that an element is drawn in.
+/// What there is to know of where an element is drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Around {
     /// The system shows the sheet.
     pub is_native: bool,
     /// The sheet goes, and has no longer the keyboard.
     pub goes: bool,
+    /// It lies on the accent colour, in a chosen row that has the keyboard.
+    pub on_accent: bool,
 }
 
 thread_local! {
@@ -20,6 +22,7 @@ thread_local! {
         Cell::new(Around {
             is_native: false,
             goes: false,
+            on_accent: false,
         })
     };
 }
@@ -29,11 +32,32 @@ impl Around {
         AROUND.get()
     }
 
-    fn within<T>(self, work: impl FnOnce() -> T) -> T {
-        let last = AROUND.replace(self);
-        let done = work();
-        AROUND.set(last);
-        done
+    /// In a row of a table, which can have the accent colour.
+    pub fn row(on_accent: bool) -> Self {
+        Self {
+            on_accent,
+            ..Self::now()
+        }
+    }
+
+    /// Over a row, with a ground of its own.
+    pub fn no_row() -> Self {
+        Self {
+            on_accent: false,
+            ..Self::now()
+        }
+    }
+
+    pub fn within<T>(self, work: impl FnOnce() -> T) -> T {
+        /// Sets it back, also after a panic.
+        struct Back(Around);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                AROUND.set(self.0);
+            }
+        }
+        let _back = Back(AROUND.replace(self));
+        work()
     }
 }
 
@@ -42,7 +66,14 @@ pub(crate) fn is_active(window: &Window) -> bool {
     window.is_window_active() && !Around::now().goes
 }
 
-/// An element that is drawn in such a sheet.
+/// Keeps a press on a control from the row of a table that it is in, and from
+/// what an app does with the ground of its window. Those with a focus do that by
+/// themselves.
+pub(crate) fn takes_press<E: InteractiveElement>(element: E) -> E {
+    element.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+/// An element that is drawn there.
 pub(crate) struct Within(pub Around, pub AnyElement);
 
 impl Element for Within {

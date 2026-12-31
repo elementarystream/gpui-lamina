@@ -2,6 +2,7 @@ pub(crate) mod alert;
 pub(crate) mod header;
 pub(crate) mod menu;
 pub(crate) mod sheet;
+pub(crate) mod split;
 pub(crate) mod symbol;
 
 use crate::words::MenuBarWords;

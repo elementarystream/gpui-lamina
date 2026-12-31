@@ -2,23 +2,26 @@
 //! with `draw_all` and without motion, all that floats is there and gone at
 //! once.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Root;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PlatformInput, Render, Role, SharedString, Styled as _,
-    TestAppContext, Window, WindowHandle, div, point, px, size,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Role, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+    Window, WindowHandle, div, point, px, size,
 };
 use gpui_lamina::baseline::Line;
 use gpui_lamina::form::Choice;
+use gpui_lamina::table::{Cell, Column, Order};
 use gpui_lamina::{
-    Alert, Button, Checkbox, Entry, Header, HeaderButton, HeaderPanel, HeaderSearch, HeaderTab,
-    HeaderTitle, Icon, IconButton, LinkButton, Notice, Popover, PopupButton, RadioGroup, Segmented,
-    Sheet, Slider, Spinner, Stepper, Switch, TabStops, TextField, set_tab_stops, sheet,
-    tabs_to_all,
+    Alert, Button, Checkbox, Entry, Graph, GraphRow, Header, HeaderButton, HeaderPanel,
+    HeaderSearch, HeaderSegments, HeaderTab, HeaderTitle, Icon, IconButton, LinkButton, MenuHandle,
+    Moment, Notice, Plot, Popover, PopupButton, RadioGroup, Segmented, Selection, Sheet, Slider,
+    Spinner, Split, Stepper, Switch, TabStops, Table, TextField, set_tab_stops, sheet, tabs_to_all,
 };
 use std::rc::Rc;
 
@@ -784,4 +787,1062 @@ fn a_sheet_goes_and_leaves_the_one_below(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     page.read_with(cx, |it, _| assert_eq!(it.open, 0));
+}
+
+/// A window with a sidebar.
+struct Divided {
+    width: f32,
+    is_shut: bool,
+}
+
+impl Render for Divided {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = Header::new("header").title(HeaderTitle::new("A name", ""));
+        let part = |id: &'static str| Button::new(id, id);
+        let split = Split::new("split", header, part("in-sidebar"), part("in-content"));
+        div().size_full().child(
+            split
+                .width(self.width)
+                .limits(150., 300.)
+                .shut(self.is_shut)
+                .on_resize(cx.processor(|this: &mut Self, width, _, cx| {
+                    this.width = width;
+                    cx.notify();
+                }))
+                .on_toggle(cx.processor(|this: &mut Self, shut, _, cx| {
+                    this.is_shut = shut;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// Drags from one place to others, and lets go there.
+fn drag(from: f32, to: &[f32], window: &mut Window, cx: &mut App) {
+    let at = |x: f32| point(px(x), px(200.));
+    let press = MouseDownEvent {
+        button: MouseButton::Left,
+        position: at(from),
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    for x in to {
+        let go = MouseMoveEvent {
+            position: at(*x),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(go), cx);
+        window.render_frame(cx);
+    }
+    let end = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at(to.last().copied().unwrap_or(from)),
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(PlatformInput::MouseUp(end), cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+        let view = cx.new(|_| Divided {
+            width: 200.,
+            is_shut: false,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let page = page.unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        for id in ["sidebar-toggle", "in-sidebar", "in-content"] {
+            window.press("tab", cx);
+            settle(window, cx);
+            assert_eq!(window.find(id).focused(), Some(true), "{id}");
+        }
+        let left = |window: &Window| window.find("in-content").bounds().left();
+        assert_eq!(left(window), px(200.));
+        assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
+        // It is held beside its middle, and follows the pointer all the same.
+        drag(202., &[230., 262.], window, cx);
+        assert_eq!((page.read(cx).width, left(window)), (260., px(260.)));
+        drag(260., &[400., 600.], window, cx);
+        assert_eq!(page.read(cx).width, 300.);
+        // One drag can shut it and open it again.
+        drag(300., &[200., 60.], window, cx);
+        assert!(page.read(cx).is_shut);
+        assert!(window.try_find("in-sidebar").is_none());
+        assert_eq!(left(window), px(0.));
+        let toggle = window.find("sidebar-toggle");
+        assert_eq!(toggle.label(), Some("Show Sidebar"));
+        assert!(toggle.bounds().right() < window.find("header-title").bounds().left());
+        window.click("sidebar-toggle", cx);
+        settle(window, cx);
+        assert_eq!(left(window), px(300.));
+        drag(300., &[200., 60., 170.], window, cx);
+        assert!(!page.read(cx).is_shut);
+        assert_eq!(page.read(cx).width, 170.);
+    })
+    .unwrap();
+}
+
+/// A header with a choice in the middle and steps at the end.
+struct Timed {
+    span: &'static str,
+    back: usize,
+}
+
+impl Render for Timed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let span = |id: &'static str| {
+            let view = view.clone();
+            HeaderButton::text(id, id).on_click(move |_, cx| view.update(cx, |it, _| it.span = id))
+        };
+        let spans = HeaderSegments::new("span", "Span", ["1 min", "5 min", "30 min"].map(span));
+        let step = |id: &'static str, icon, to: usize| {
+            let view = view.clone();
+            HeaderButton::new(id, icon, id)
+                .disabled(to == self.back)
+                .on_click(move |_, cx| view.update(cx, |it, _| it.back = to))
+        };
+        let steps = [
+            step("back", Icon::ChevronLeft, self.back + 1),
+            step("forth", Icon::ChevronRight, self.back.saturating_sub(1)),
+        ];
+        let header = Header::new("header")
+            .title(HeaderTitle::new("A name", "What it does"))
+            .middle(spans.chosen(self.span))
+            .segments(HeaderSegments::new("step", "Moment", steps))
+            .group([HeaderButton::new("last", Icon::Plus, "Last")]);
+        div().size_full().child(header)
+    }
+}
+
+fn timed(cx: &mut TestAppContext, width: f32) -> (WindowHandle<Root>, Entity<Timed>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(width), px(300.)), |window, cx| {
+        let view = cx.new(|_| Timed {
+            span: "5 min",
+            back: 0,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn segments_of_a_header_are_pressed(cx: &mut TestAppContext) {
+    let (window, page) = timed(cx, 900.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        assert_eq!(window.find("span").bounds().center().x, px(450.));
+        window.click("30 min", cx);
+        assert_eq!(page.read(cx).span, "30 min");
+        settle(window, cx);
+        // As in a toolbar of the system, a click leaves the keyboard where it is.
+        window.press("tab", cx);
+        window.press("left", cx);
+        assert_eq!(page.read(cx).span, "5 min");
+        assert_eq!(window.find("forth").disabled(), Some(true));
+        window.click("forth", cx);
+        assert_eq!(page.read(cx).back, 0);
+        window.click("back", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).back, 1);
+        window.click("forth", cx);
+        assert_eq!(page.read(cx).back, 0);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_header_with_segments_keeps_all_in_the_window(cx: &mut TestAppContext) {
+    for number in 0..100_u8 {
+        let width = 200. + 7. * f32::from(number);
+        let (window, _) = timed(cx, width);
+        cx.update_window(window.into(), |_, window, cx| {
+            settle(window, cx);
+            let more = window.try_find("header-more").is_some();
+            let mut end = px(0.);
+            for id in ["header-title", "span", "step", "last", "header-more"] {
+                let Some(it) = window.try_find(id) else {
+                    assert!(more || id == "header-more", "{id} at {width}");
+                    continue;
+                };
+                let place = it.bounds();
+                assert!(place.left() >= end, "{id} over another one at {width}");
+                end = place.right();
+                assert!(end <= px(width - 7.), "{id} to {end} at {width}");
+            }
+            window.remove_window();
+        })
+        .unwrap();
+    }
+}
+
+/// A table over a graph, and a low one that can be removed.
+struct Body {
+    selected: Option<usize>,
+    sorted: (usize, Order),
+    pointed: Option<f64>,
+    held: Option<f64>,
+    is_removed: bool,
+    /// How often the graph said where the pointer is.
+    told: usize,
+}
+
+impl Render for Body {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = [
+            Column::new("Name").sorts(Order::Up),
+            Column::new("Size").width(80.).numbers().sorts(Order::Down),
+            Column::new("Kind").width(80.),
+        ];
+        let table = Table::new("table", "Files", columns)
+            // It does not matter which comes first.
+            .selected(self.selected)
+            .rows(50, |at, _, _| {
+                vec![format!("file {at}").into(), at.to_string().into()]
+            })
+            .sorted(self.sorted.0, self.sorted.1)
+            .on_sort(cx.processor(|this: &mut Self, by, _, _| this.sorted = by))
+            .on_select(cx.processor(|this: &mut Self, at, _, _| this.selected = at));
+        let points: Vec<_> = (0..=100).map(|it| (f64::from(it), it as f32)).collect();
+        let graph = |id: &'static str| {
+            let plot = Plot::new(points.clone(), gpui_kit::blue());
+            Graph::new(id, "Load", 0., 100.).plot(plot)
+        };
+        let large = graph("graph")
+            .gaps(vec![(40., 60.)])
+            .pointed(self.pointed.map(|it| Moment::new(it, "now").value("4")))
+            .on_point(cx.processor(|this: &mut Self, at, _, _| {
+                this.pointed = at;
+                this.told += 1;
+            }))
+            .held(self.held.map(|it| Moment::new(it, "then")))
+            .on_hold(cx.processor(|this: &mut Self, at, _, _| this.held = at));
+        let remove = cx.processor(|this: &mut Self, (), _, _| this.is_removed = true);
+        let low = GraphRow::new("low", "Load", "4", graph("low-graph"));
+        let low = low.on_remove("Remove", move |window, cx| remove((), window, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().h(px(200.)).child(table))
+            .child(large)
+            .child(low)
+    }
+}
+
+fn body(cx: &mut TestAppContext, width: f32) -> (WindowHandle<Root>, Entity<Body>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    // The graph is 500 wide.
+    let window = cx.open_window(size(px(width), px(500.)), |window, cx| {
+        let view = cx.new(|_| Body {
+            selected: None,
+            sorted: (1, Order::Down),
+            pointed: None,
+            held: None,
+            is_removed: false,
+            told: 0,
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn a_row_of_a_table_is_chosen_and_a_title_sorts(cx: &mut TestAppContext) {
+    let (window, page) = body(cx, 548.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        window.click("table-row-2", cx);
+        assert_eq!(page.read(cx).selected, Some(2));
+        settle(window, cx);
+        assert_eq!(window.find("table-row-2").selected(), Some(true));
+        window.press("up", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).selected, Some(1));
+        for _ in 0..9 {
+            window.press("down", cx);
+            settle(window, cx);
+        }
+        assert_eq!(page.read(cx).selected, Some(10));
+        // It came into view.
+        let row = window.find("table-row-10").bounds();
+        assert!(row.bottom() <= window.find("table").bounds().bottom());
+        window.press("end", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).selected, Some(10));
+        assert!(window.try_find("table-row-49").is_some());
+
+        let title = |at: usize| ElementId::from((SharedString::from("table"), at));
+        window.click(title(1), cx);
+        assert_eq!(page.read(cx).sorted, (1, Order::Up));
+        window.click(title(0), cx);
+        assert_eq!(page.read(cx).sorted, (0, Order::Up));
+        // This one does not sort.
+        window.click(title(2), cx);
+        assert_eq!(page.read(cx).sorted, (0, Order::Up));
+    })
+    .unwrap();
+}
+
+/// A table in which more than one row can be chosen, with a button and a field
+/// in the rows.
+struct Files {
+    chosen: Selection,
+    menu: MenuHandle,
+    name: Entity<InputState>,
+    log: Vec<SharedString>,
+}
+
+impl Files {
+    fn chosen(&self) -> Vec<usize> {
+        self.chosen.iter().collect()
+    }
+}
+
+impl Render for Files {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = |what: &'static str| {
+            let log = cx.processor(move |this: &mut Self, at: usize, _, cx| {
+                this.log.push(format!("{what} {at}").into());
+                cx.notify();
+            });
+            Rc::new(log)
+        };
+        let (retry, open, name) = (log("retry"), log("open"), self.name.clone());
+        let step = log("step");
+        let entries = cx.processor(|this: &mut Self, at, _, _| {
+            this.log.push(format!("menu {at:?}").into());
+            vec![Entry::new("Remove", |_, _| {})]
+        });
+        let rows = move |at: usize, _: &mut Window, _: &mut App| {
+            let retry = retry.clone();
+            let button = Button::new(("retry", at), "Retry").small();
+            let button = button.on_click(move |_, window, cx| retry(at, window, cx));
+            let name = match at {
+                9 => Cell::element("Name", TextField::new(&name, "Name").small()),
+                10 => {
+                    let step = step.clone();
+                    let step = move |_, window: &mut Window, cx: &mut App| step(at, window, cx);
+                    Cell::element("Count", Stepper::new("step", "Count", &name, step))
+                }
+                _ => Cell::new(format!("file {at}")).icon(Icon::File),
+            };
+            vec![name, Cell::element("Retry", button)]
+        };
+        let columns = [Column::new("Name"), Column::new("").width(100.)];
+        let table = Table::new("table", "Files", columns)
+            .rows(50, rows)
+            .striped()
+            .selected_rows(self.chosen.clone())
+            .on_select_rows(cx.processor(|this: &mut Self, rows, _, cx| {
+                this.chosen = rows;
+                cx.notify();
+            }))
+            .on_open(move |at, window, cx| open(at, window, cx))
+            .menu(&self.menu, entries);
+        div()
+            .size_full()
+            .child(div().h(px(400.)).child(table))
+            .child(self.menu.clone())
+    }
+}
+
+fn files(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Files>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(500.), px(400.)), |window, cx| {
+        let view = cx.new(|cx| Files {
+            chosen: Selection::default(),
+            menu: MenuHandle::new(cx),
+            name: cx.new(|cx| InputState::new(window, cx).default_value("nine")),
+            log: Vec::new(),
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+#[gpui_kit::test]
+fn more_than_one_row_can_be_chosen(cx: &mut TestAppContext) {
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        let click = |row: &'static str, modifiers, window: &mut Window, cx: &mut App| {
+            settle(window, cx);
+            let options = ClickOptions::new().with_modifiers(modifiers);
+            window.click_with_options(row, options, cx);
+            settle(window, cx);
+        };
+        let (none, shift) = (Modifiers::default(), Modifiers::shift());
+        let one = Modifiers::secondary_key(cx);
+        click("table-row-2", none, window, cx);
+        click("table-row-5", shift, window, cx);
+        assert_eq!(page.read(cx).chosen(), [2, 3, 4, 5]);
+        click("table-row-3", one, window, cx);
+        click("table-row-8", one, window, cx);
+        assert_eq!(page.read(cx).chosen(), [2, 4, 5, 8]);
+        window.press("shift-down", cx);
+        settle(window, cx);
+        window.press("shift-down", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [2, 4, 5, 8, 9, 10]);
+        window.press("shift-up", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [2, 4, 5, 8, 9]);
+
+        // A press on one of them waits for the release, so that an app can drag
+        // them all.
+        let at = window.find("table-row-4").bounds().center();
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen().len(), 5);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [4]);
+
+        window.press("down", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [5]);
+        window.press("secondary-a", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen().len(), 50);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_control_in_a_row_keeps_its_press_and_its_keys(cx: &mut TestAppContext) {
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        window.click("table-row-1", cx);
+        settle(window, cx);
+        window.click(("retry", 3_usize), cx);
+        settle(window, cx);
+        window.double_click(("retry", 3_usize), cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [1]);
+        let log = page.read(cx).log.clone();
+        assert!(
+            !log.is_empty() && log.iter().all(|it| it == "retry 3"),
+            "{log:?}"
+        );
+        window.double_click("table-row-6", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).log.last().unwrap(), "open 6");
+        assert_eq!(page.read(cx).chosen(), [6]);
+
+        // The line between the two arrows is the stepper, too.
+        page.update(cx, |page, _| page.log.clear());
+        let (less, more) = (("step", 0_usize), ("step", 1_usize));
+        let (less, more) = (window.find(less).bounds(), window.find(more).bounds());
+        let between = point(more.center().x, (more.bottom() + less.top()) / 2.);
+        for at in [more.center(), between, less.center()] {
+            for click_count in [1, 2] {
+                let down = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                let up = MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                settle(window, cx);
+            }
+        }
+        assert_eq!(page.read(cx).chosen(), [6]);
+        let log = page.read(cx).log.clone();
+        assert!(log.iter().all(|it| it.starts_with("step")), "{log:?}");
+        assert!(log.len() >= 4, "{log:?}");
+
+        let name = page.read(cx).name.clone();
+        window.focus(&name.read(cx).focus_handle(cx), cx);
+        settle(window, cx);
+        window.press("down", cx);
+        window.press("secondary-a", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [6]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_right_button_opens_a_menu_and_chooses_nothing(cx: &mut TestAppContext) {
+    let (window, page) = files(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        window.click("table-row-1", cx);
+        settle(window, cx);
+        window.right_click("table-row-4", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).log, ["menu Some(4)"]);
+        assert_eq!(page.read(cx).chosen(), [1]);
+        assert!(window.try_find(("menu", 0_usize)).is_some());
+        window.press("escape", cx);
+        settle(window, cx);
+        assert!(window.try_find(("menu", 0_usize)).is_none());
+        // The table has the keyboard again.
+        window.press("down", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).chosen(), [2]);
+    })
+    .unwrap();
+}
+
+/// A table whose rows and columns can be dragged, on a ground that hears of
+/// presses.
+struct Queue {
+    chosen: Selection,
+    names: Vec<usize>,
+    widths: [f32; 2],
+    is_marked: bool,
+    is_keyed: bool,
+    count: Entity<InputState>,
+    log: Vec<SharedString>,
+}
+
+impl Queue {
+    fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.log.push(what.into());
+        cx.notify();
+    }
+}
+
+impl Render for Queue {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = self.names.clone();
+        let rows = move |at: usize, _: &mut Window, _: &mut App| {
+            let name = div().id(("grip", at)).w(px(30.)).child("::");
+            let name = name
+                .on_drag(at, |_, _, _, cx| cx.new(|_| gpui_kit::Empty))
+                .test_support();
+            let retry = Button::new(("retry", at), "Retry").small();
+            let cells = vec![
+                Cell::new(format!("job {}", names[at])).child(name),
+                Cell::element("Retry", retry.on_click(|_, _, _| {})),
+                Cell::new("9 KB"),
+            ];
+            match at {
+                1 => vec![
+                    cells.into_iter().next().unwrap(),
+                    Cell::new("long").spans(2),
+                ],
+                _ => cells,
+            }
+        };
+        let columns = [
+            Column::new("Name").sorts(Order::Up),
+            Column::new("State").width(self.widths[0]),
+            Column::new("Size").width(self.widths[1]),
+        ];
+        let table = Table::new("queue", "Queue", columns)
+            .rows(self.names.len(), rows)
+            .ruled()
+            .total([Cell::new("9 jobs").spans(3)])
+            .on_sort(cx.processor(|this: &mut Self, by, _, cx| this.say(format!("{by:?}"), cx)))
+            .selected_rows(self.chosen.clone())
+            .on_select_rows(cx.processor(|this: &mut Self, rows: Selection, _, cx| {
+                this.chosen = rows;
+                cx.notify();
+            }))
+            .on_resize(cx.processor(|this: &mut Self, (at, width), _, cx| {
+                this.widths[at - 1] = width;
+                cx.notify();
+            }));
+        let table = match self.is_marked {
+            true => table.drag_selects(),
+            false => {
+                let moves = |this: &mut Self,
+                             (rows, to): (Selection, usize),
+                             _: &mut Window,
+                             cx: &mut Context<Self>| {
+                    this.say(format!("{:?} to {to}", rows.iter().collect::<Vec<_>>()), cx);
+                };
+                let (movable, keys) = (self.names.clone(), self.names.clone());
+                let table = table.movable(move |row| movable[row] > 2);
+                let table = table.on_move(cx.processor(moves));
+                match self.is_keyed {
+                    true => table.row_key(move |row| keys[row]),
+                    false => table,
+                }
+            }
+        };
+        let press = cx.processor(|this: &mut Self, (), window: &mut Window, cx| {
+            if !window.default_prevented() {
+                this.say("ground", cx);
+            }
+        });
+        div()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                press((), window, cx)
+            })
+            .child(div().h(px(300.)).child(table))
+            .child(
+                div()
+                    .flex()
+                    .child(Button::new("other", "Download"))
+                    .child(Button::new("off", "Upload").disabled(true))
+                    .child(Checkbox::new("check", "Check", true).disabled(true))
+                    .child(Switch::new("switch", "Switch", true, |_, _, _| {}).disabled(true))
+                    .child(
+                        PopupButton::new(
+                            "popup",
+                            "Popup",
+                            "a",
+                            [Choice::new("a", "A")],
+                            |_, _, _| {},
+                        )
+                        .disabled(true),
+                    )
+                    .child(
+                        Segmented::new(
+                            "segments",
+                            "Segments",
+                            "a",
+                            [Choice::new("a", "A")],
+                            |_, _, _| {},
+                        )
+                        .disabled(true),
+                    )
+                    .child(IconButton::new("icon", Icon::Trash, "Remove"))
+                    .child(Stepper::new("step", "Count", &self.count, |_, _, _| {})),
+            )
+    }
+}
+
+fn queue(cx: &mut TestAppContext, is_marked: bool) -> (WindowHandle<Root>, Entity<Queue>) {
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut page = None;
+    let window = cx.open_window(size(px(500.), px(400.)), |window, cx| {
+        let view = cx.new(|cx| Queue {
+            chosen: Selection::default(),
+            names: (0..30).collect(),
+            widths: [100., 80.],
+            is_marked,
+            is_keyed: false,
+            count: cx.new(|cx| InputState::new(window, cx)),
+            log: Vec::new(),
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, page.unwrap())
+}
+
+/// Presses, goes from place to place and releases, with those keys held.
+fn swipe(path: &[Point<Pixels>], modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    carry(path, modifiers, window, cx);
+    release(*path.last().unwrap(), window, cx);
+}
+
+fn release(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let up = MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    };
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    settle(window, cx);
+}
+
+/// The same without the release.
+fn carry(path: &[Point<Pixels>], modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    settle(window, cx);
+    let down = MouseDownEvent {
+        button: MouseButton::Left,
+        position: path[0],
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    settle(window, cx);
+    for position in &path[1..] {
+        let event = MouseMoveEvent {
+            position: *position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        };
+        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+        settle(window, cx);
+    }
+}
+
+/// A place in a row that is on no control.
+fn in_row(row: usize, window: &Window) -> Point<Pixels> {
+    let bounds = window
+        .find(SharedString::from(format!("queue-row-{row}")))
+        .bounds();
+    point(bounds.right() - px(20.), bounds.center().y)
+}
+
+#[gpui_kit::test]
+fn a_rectangle_chooses_the_rows_it_touches(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let rows = |cx: &App| page.read(cx).chosen.iter().collect::<Vec<_>>();
+        let at: Vec<_> = (0..8).map(|row| in_row(row, window)).collect();
+        let none = Modifiers::default();
+        swipe(&[at[5], at[3], at[1], at[2]], none, window, cx);
+        assert_eq!(rows(cx), [2, 3, 4, 5]);
+        swipe(&[at[1], at[3]], Modifiers::secondary_key(cx), window, cx);
+        assert_eq!(rows(cx), [1, 4, 5]);
+        swipe(&[at[7], at[6]], Modifiers::shift(), window, cx);
+        assert_eq!(rows(cx).last(), Some(&6));
+        // A click is none.
+        swipe(&[at[4], at[4] + point(px(1.), px(1.))], none, window, cx);
+        assert_eq!(rows(cx), [4]);
+        page.update(cx, |page, cx| {
+            page.chosen = Selection::default();
+            cx.notify();
+        });
+        swipe(&[at[2], at[5]], Modifiers::shift(), window, cx);
+        assert_eq!(rows(cx), [2, 3, 4, 5]);
+        swipe(&[at[4]], none, window, cx);
+        // What the app drags, and a button, are not for the rectangle.
+        for from in ["grip", "retry"] {
+            let from = window.find((from, 6_usize)).bounds().center();
+            swipe(&[from, from - point(px(0.), px(60.))], none, window, cx);
+            assert!(rows(cx).len() == 1, "{:?}", rows(cx));
+        }
+        // From below the rows the choice stays with a key, as in AppKit.
+        page.update(cx, |page, cx| {
+            page.names.truncate(6);
+            page.chosen = [0, 4].into_iter().collect();
+            cx.notify();
+        });
+        for keys in [Modifiers::secondary_key(cx), Modifiers::shift()] {
+            swipe(&[at[7]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 4]);
+            carry(&[at[7], at[4]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 5]);
+            release(at[4], window, cx);
+            swipe(&[at[7], at[4], at[5], at[7]], keys, window, cx);
+            assert_eq!(rows(cx), [0, 5]);
+            swipe(&[at[7], at[4]], keys, window, cx);
+        }
+        assert_eq!(rows(cx), [0, 4]);
+        swipe(&[at[7]], none, window, cx);
+        assert_eq!(rows(cx), [0; 0]);
+        // Rows that went away meanwhile are not chosen, also when none is left.
+        for left in [3, 0] {
+            carry(&[at[2], at[6]], Modifiers::secondary_key(cx), window, cx);
+            page.update(cx, |page, cx| {
+                page.names.truncate(left);
+                page.chosen = Selection::default();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[0] - point(px(0.), px(20.)), window, cx);
+            assert!(rows(cx).iter().all(|it| *it < left), "{:?}", rows(cx));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn rows_go_to_another_place(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, false);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let at: Vec<_> = (0..9).map(|row| in_row(row, window)).collect();
+        let none = Modifiers::default();
+        let log = |cx: &mut App| page.update(cx, |page, _| std::mem::take(&mut page.log));
+        let rows = |cx: &App| page.read(cx).chosen.iter().collect::<Vec<_>>();
+        let below = point(px(0.), px(8.));
+        swipe(&[at[4], at[5], at[6] + below], none, window, cx);
+        assert_eq!(log(cx), ["[4] to 7"]);
+        assert!(rows(cx).is_empty());
+        // The press waits for the release.
+        carry(&[at[4]], none, window, cx);
+        assert!(rows(cx).is_empty());
+        swipe(&[at[4]], none, window, cx);
+        assert_eq!(rows(cx), [4]);
+        page.update(cx, |page, cx| {
+            page.chosen = [1, 4, 5].into_iter().collect();
+            cx.notify();
+        });
+        swipe(&[at[5], at[7] + below], none, window, cx);
+        assert_eq!(log(cx), ["[4, 5] to 8"]);
+        // Where they are, between those that stay, beside the table, and after
+        // Escape nothing goes anywhere.
+        swipe(&[at[4], at[7], at[4]], none, window, cx);
+        swipe(&[at[4], at[0] + below], none, window, cx);
+        swipe(&[at[4], at[4] - point(px(900.), px(0.))], none, window, cx);
+        swipe(&[at[1], at[6]], none, window, cx);
+        carry(&[at[4], at[7]], none, window, cx);
+        window.press("escape", cx);
+        release(at[8] + below, window, cx);
+        // Nor when a row went away meanwhile.
+        carry(&[at[4], at[7]], none, window, cx);
+        page.update(cx, |page, cx| {
+            page.names.pop();
+            cx.notify();
+        });
+        settle(window, cx);
+        release(at[7] + below, window, cx);
+        let button = window.find(("retry", 4_usize)).bounds().center();
+        swipe(&[button, at[7]], none, window, cx);
+        assert_eq!(log(cx), [""; 0]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn rows_with_keys_go_on_in_a_list_that_changes(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, false);
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |page, _| page.is_keyed = true);
+        settle(window, cx);
+        let at: Vec<_> = (0..9).map(|row| in_row(row, window)).collect();
+        let below = point(px(0.), px(8.));
+        // Drags the job in row 5, with that in row 4 and 6 if they are chosen,
+        // while the list becomes another one.
+        let drags = |chosen: &[usize], names: &[usize], window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                (page.names, page.chosen) = ((0..12).collect(), chosen.iter().copied().collect());
+                cx.notify();
+            });
+            carry(&[at[5], at[7]], Modifiers::default(), window, cx);
+            page.update(cx, |page, cx| {
+                page.names = names.to_vec();
+                page.chosen = Selection::default();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[7] + below, window, cx);
+            page.update(cx, |page, _| std::mem::take(&mut page.log))
+        };
+        let less = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(drags(&[], &less, window, cx), ["[4] to 8"]);
+        let more = [20, 21, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        // They are at that place by now.
+        assert_eq!(drags(&[4, 5, 6], &more, window, cx), [""; 0]);
+        let turned = [5, 1, 2, 3, 0, 4, 9, 8, 7, 6];
+        assert_eq!(drags(&[4, 5, 6], &turned, window, cx), ["[0, 5, 9] to 8"]);
+        // Without the one that was pressed, and without all of them.
+        let others = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10];
+        assert_eq!(drags(&[4, 5, 6], &others, window, cx), ["[4, 5] to 8"]);
+        assert_eq!(drags(&[5], &others, window, cx), [""; 0]);
+        assert_eq!(drags(&[5], &[], window, cx), [""; 0]);
+        // A click is for the row that was pressed.
+        for (names, chosen) in [
+            (&less[..], &[][..]),
+            (&others[..5], &[]),
+            (&more[2..], &[5]),
+        ] {
+            page.update(cx, |page, cx| {
+                (page.names, page.chosen) = ((0..12).collect(), Selection::default());
+                cx.notify();
+            });
+            carry(&[at[5]], Modifiers::default(), window, cx);
+            page.update(cx, |page, cx| {
+                page.names = names.to_vec();
+                cx.notify();
+            });
+            settle(window, cx);
+            release(at[5], window, cx);
+            assert!(page.read(cx).chosen.iter().eq(chosen.iter().copied()));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_line_between_two_titles_goes_with_the_pointer(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let edge = |at: usize, window: &Window| {
+            let bounds = window.find((SharedString::from("queue"), at)).bounds();
+            point(bounds.right(), bounds.center().y)
+        };
+        let none = Modifiers::default();
+        for (line, by) in [(0, 30.), (1, -25.), (0, -50.)] {
+            let from = edge(line, window) - point(px(1.), px(0.));
+            swipe(&[from, from + point(px(by), px(0.))], none, window, cx);
+            let to = edge(line, window) - point(px(1.), px(0.));
+            assert!(
+                (to.x - from.x - px(by)).abs() < px(1.),
+                "{line} {by}: {to:?}"
+            );
+        }
+        // Not over the room that the first column needs, and no sort.
+        let from = edge(0, window);
+        swipe(&[from, from - point(px(900.), px(0.))], none, window, cx);
+        assert_eq!(edge(0, window).x, px(10. + 60.));
+        assert_eq!(page.read(cx).log, [""; 0]);
+        // The wide cell ends where the last column does.
+        window.click((SharedString::from("queue"), 0_usize), cx);
+        assert_eq!(page.read(cx).log, ["(0, Up)"]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn only_a_press_on_the_ground_gets_there(cx: &mut TestAppContext) {
+    let (window, page) = queue(cx, true);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let mut places = vec![in_row(2, window)];
+        for at in 0..3_usize {
+            let title = window.find((SharedString::from("queue"), at)).bounds();
+            places.extend([title.center(), title.top_right()]);
+        }
+        places.push(window.find(("retry", 3_usize)).bounds().center());
+        let table = window.find("queue").bounds();
+        places.push(table.bottom_left() + point(px(30.), px(-8.)));
+        places.push(table.bottom_right() - point(px(5.), px(100.)));
+        places.push(table.origin + point(px(3.), px(100.)));
+        let mut leaks = Vec::new();
+        for id in [
+            "other", "icon", "off", "check", "switch", "popup", "segments",
+        ] {
+            places.push(window.find(id).bounds().center());
+        }
+        places.push(window.find(("step", 1_usize)).bounds().center());
+        for (number, at) in places.into_iter().enumerate() {
+            swipe(&[at], Modifiers::default(), window, cx);
+            if page
+                .update(cx, |page, _| std::mem::take(&mut page.log))
+                .contains(&"ground".into())
+            {
+                leaks.push((number, at));
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
+        swipe(
+            &[point(px(400.), px(380.))],
+            Modifiers::default(),
+            window,
+            cx,
+        );
+        assert_eq!(page.read(cx).log, ["ground"]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_table_without_room_scrolls_sideways(cx: &mut TestAppContext) {
+    let (window, _) = body(cx, 200.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let title = |at: usize| ElementId::from((SharedString::from("table"), at));
+        assert!(window.find(title(2)).bounds().right() > px(200.));
+        let wheel = ScrollEvent {
+            position: point(px(100.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(-500.), px(0.))),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+        settle(window, cx);
+        // Inside, with the same room as at the left.
+        assert_eq!(window.find(title(2)).bounds().right(), px(190.));
+        assert_eq!(window.find("table-row-1").bounds().right(), px(190.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_graph_finds_the_moment_and_holds_it(cx: &mut TestAppContext) {
+    let (window, page) = body(cx, 548.);
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let place = window.find("graph").bounds();
+        assert_eq!(place.size.width, px(500.));
+        let go = |x: f32, window: &mut Window, cx: &mut App| {
+            let position = point(px(x), place.center().y);
+            let go = MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::MouseMove(go), cx);
+            settle(window, cx);
+        };
+        go(101., window, cx);
+        assert_eq!(page.read(cx).pointed, Some(20.));
+        assert_eq!(window.find("graph").value(), Some("now, 4"));
+        assert_eq!(window.find("graph").bounds(), place);
+        // Once for each point.
+        go(102., window, cx);
+        assert_eq!(page.read(cx).told, 1);
+        // There is no record.
+        go(250., window, cx);
+        assert_eq!(page.read(cx).pointed, None);
+        go(401., window, cx);
+        assert_eq!(page.read(cx).pointed, Some(80.));
+        go(540., window, cx);
+        assert_eq!(page.read(cx).pointed, None);
+
+        window.focus_next(cx);
+        window.focus_next(cx);
+        settle(window, cx);
+        window.press("left", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).held, Some(100.));
+        window.press("left", cx);
+        settle(window, cx);
+        assert_eq!(page.read(cx).held, Some(99.));
+        window.press("escape", cx);
+        assert_eq!(page.read(cx).held, None);
+        window.click("low-remove", cx);
+        assert!(page.read(cx).is_removed);
+    })
+    .unwrap();
 }

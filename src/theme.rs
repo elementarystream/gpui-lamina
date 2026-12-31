@@ -4,13 +4,15 @@
 //! brings its own with [`set_look`]. The mode follows the system;
 //! `LAMINA_THEME=light` or `dark` overrides it.
 
+use crate::around::Around;
 use crate::platform;
 use gpui_kit::base::Root;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{
     App, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, Styled as _, Window,
-    WindowAppearance, WindowBackgroundAppearance, black, hsla, rgb, white,
+    WindowAppearance, WindowBackgroundAppearance, WindowId, black, hsla, rgb, white,
 };
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -268,6 +270,88 @@ impl Palette {
         }
     }
 
+    /// Text of a list or under a number, as AppKit has it: the main one, the
+    /// second and the third in strength.
+    pub(crate) fn label(&self) -> Hsla {
+        self.control_text
+    }
+
+    pub(crate) fn label2(&self) -> Hsla {
+        self.overlay(0.453, 0.59)
+    }
+
+    pub(crate) fn label3(&self) -> Hsla {
+        self.overlay(0.231, 0.295)
+    }
+
+    /// The ground of the chosen row of a list or a table while that has the
+    /// keyboard.
+    pub(crate) fn row_held(&self) -> Hsla {
+        let mut color = self.accent;
+        color.h = (color.h + 0.0056).rem_euclid(1.);
+        color.l *= if self.is_dark() { 0.82 } else { 0.882 };
+        color
+    }
+
+    /// The same without the keyboard.
+    pub(crate) fn row_resting(&self) -> Hsla {
+        self.overlay(0.139, 0.152)
+    }
+
+    /// The line between two chosen rows.
+    pub(crate) fn row_rule(&self, held: bool) -> Hsla {
+        match held {
+            true => self.on_accent.opacity(0.132),
+            false => self.overlay(0.045, 0.062),
+        }
+    }
+
+    /// The ground of every other row.
+    pub(crate) fn stripe(&self) -> Hsla {
+        self.overlay(0.0447, 0.047)
+    }
+
+    /// The same colours for what lies on the ground of a chosen row, where
+    /// AppKit draws in white of several strengths.
+    pub(crate) fn over_accent(mut self) -> Self {
+        let ink = self.on_accent;
+        let ground = ink.opacity(0.162);
+        for text in [
+            &mut self.text,
+            &mut self.text2,
+            &mut self.accent_text,
+            &mut self.ok_text,
+            &mut self.warn_text,
+            &mut self.err_text,
+            &mut self.control_text,
+        ] {
+            *text = ink;
+        }
+        self.text3 = ink.opacity(0.733);
+        for tint in [
+            &mut self.tile,
+            &mut self.accent_tint,
+            &mut self.ok_tint,
+            &mut self.warn_tint,
+            &mut self.err_tint,
+            &mut self.control,
+            &mut self.hover,
+        ] {
+            *tint = ground;
+        }
+        for pressed in [
+            &mut self.control_pressed,
+            &mut self.pressed,
+            &mut self.err_border,
+        ] {
+            *pressed = ink.opacity(0.344);
+        }
+        self.text_disabled = ink.opacity(0.434);
+        self.control_disabled = ink.opacity(0.088);
+        self.focus_ring = ink.opacity(0.6);
+        self
+    }
+
     /// The accent of a control that is on and disabled. That of AppKit is a
     /// little deeper than the accent thinned out, on a light ground.
     pub fn accent_disabled(&self) -> Hsla {
@@ -511,11 +595,51 @@ pub fn blur_behind(window: &mut Window, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+    let clear = gpui_kit::transparent_black();
+    set_ground(WindowBackgroundAppearance::Blurred, Some(clear), window, cx);
+    let id = window.window_handle().window_id();
+    cx.default_global::<Blurred>().0.insert(id);
+}
+
+/// The windows with [`blur_behind`].
+#[derive(Default)]
+struct Blurred(HashSet<WindowId>);
+
+impl Global for Blurred {}
+
+/// Lets what the system draws under the view of the toolkit be seen.
+#[cfg(target_os = "macos")]
+pub(crate) fn see_through(window: &mut Window, cx: &mut App) {
+    let clear = gpui_kit::transparent_black();
+    set_ground(
+        WindowBackgroundAppearance::Transparent,
+        Some(clear),
+        window,
+        cx,
+    );
+}
+
+/// Undoes [`see_through`].
+#[cfg(target_os = "macos")]
+pub(crate) fn see_nothing(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if cx.default_global::<Blurred>().0.contains(&id) {
+        return blur_behind(window, cx);
+    }
+    set_ground(WindowBackgroundAppearance::Opaque, None, window, cx);
+}
+
+fn set_ground(
+    behind: WindowBackgroundAppearance,
+    ground: Option<Hsla>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.set_background_appearance(behind);
     // The toolkit paints the ground of its theme under the view.
     if let Some(Some(root)) = window.root::<Root>() {
         root.update(cx, |root, cx| {
-            root.style().background = Some(gpui_kit::transparent_black().into());
+            root.style().background = ground.map(Into::into);
             cx.notify();
         });
     }
@@ -541,8 +665,15 @@ pub fn sidebar_ground(window: &Window, cx: &App) -> Hsla {
     }
 }
 
+/// The colours of the theme. In a row that is chosen and has the keyboard they
+/// are those that can be read on its accent colour, for what an app draws in the
+/// cells of a [`crate::Table`] too.
 pub fn palette(cx: &App) -> Palette {
-    theme(cx).palette
+    let palette = theme(cx).palette;
+    match Around::now().on_accent {
+        true => palette.over_accent(),
+        false => palette,
+    }
 }
 
 /// Text sizes in points.

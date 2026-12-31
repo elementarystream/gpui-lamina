@@ -46,7 +46,7 @@ Add to an app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-gpui-lamina = "0.2.0"
+gpui-lamina = "0.3.0"
 gpui-fast = "=0.1.24"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["assets", "component", "gpui-fast", "x11"] }
 ```
