@@ -43,7 +43,8 @@ impl Look {
     /// How wide one is, and what is free after the last one.
     fn width(self) -> (f32, f32) {
         match self {
-            Self::Gnome => (34., 7.),
+            // From the disc, 11 to the edge of the window with the line round that.
+            Self::Gnome => (37., 3.5),
             _ => (46., 0.),
         }
     }
@@ -145,7 +146,7 @@ impl Buttons {
             let (each, rest) = self.look.width();
             match parts.len() {
                 0 => 0.,
-                count => count as f32 * each + rest,
+                count => (count as f32 * each + rest).ceil(),
             }
         };
         (width(&self.left), width(&self.right))
@@ -472,8 +473,12 @@ impl Global for Known {}
 
 impl Known {
     fn note(height: f32, window: &mut Window, cx: &mut App) {
-        let held = window.use_keyed_state("window-buttons", cx, |_, _| Rc::new(Cell::new(height)));
-        let held = held.read(cx).clone();
+        let held = window.use_keyed_state("window-buttons", cx, |window, _| {
+            // The desktop may get others while the window is open.
+            let sees = window.observe_button_layout_changed(|window, _| window.refresh());
+            (Rc::new(Cell::new(height)), sees)
+        });
+        let held = held.read(cx).0.clone();
         held.set(height);
         let (id, held) = (window.window_handle().window_id(), Rc::downgrade(&held));
         let known = cx.try_global::<Self>().and_then(|it| it.0.get(&id));
@@ -552,7 +557,7 @@ mod tests {
     fn a_header_keeps_off_the_buttons_of_the_window(cx: &mut TestAppContext) {
         crate::draw_all();
         cx.update(crate::init);
-        for (look, room) in [(Look::Windows11, 138.), (Look::Gnome, 109.)] {
+        for (look, room) in [(Look::Windows11, 138.), (Look::Gnome, 115.)] {
             TRIED.set(Some(look));
             let asked = Rc::new(Cell::new(0));
             let mut page = None;
