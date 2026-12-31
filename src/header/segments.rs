@@ -6,7 +6,7 @@ use crate::Entry;
 use crate::control::{self, focus_ring, glass_ink};
 use crate::form::{arrow_keys, stop_at};
 use crate::icons::{self, Spot};
-use crate::text::tip;
+use crate::text::tipped;
 use crate::theme::size;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -167,8 +167,8 @@ impl HeaderSegments {
                 .text_color(ink)
                 .when(is_chosen, |it| it.bg(fill))
                 .children(icon)
-                .when(has_words, |it| it.child(part.label))
-                .when_some(says, |it, text| it.tooltip(tip(text)))
+                .when(has_words, |it| it.child(part.label.clone()))
+                .when_some(says, |it, text| tipped(it, &part.label, None, text))
                 .track_focus(&focus)
                 .when(ring, |it| it.child(focus_ring(PART / 2., p)))
                 // A press does not move the window.

@@ -12,6 +12,7 @@ What changes for the apps that use this crate, and for the people who use those 
 ### Fixed
 
 - A screen reader follows the row that the arrow keys go to in a `Table`.
+- A screen reader says the `tip` of a control, for example why a button is off, unless it is the same as the name.
 
 ## [0.3.0] - 2026-12-31
 

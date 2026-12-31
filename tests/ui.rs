@@ -1308,6 +1308,102 @@ fn a_screen_reader_goes_with_the_row_of_the_keys(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// Controls with a text beside the pointer.
+struct Tips;
+
+impl Render for Tips {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let choices = |tip: &'static str| {
+            let one = Choice::new(1, "One").note("Below");
+            [one.tip(tip), Choice::new(2, "Two").tip("Two")]
+        };
+        let parts = [
+            HeaderButton::new("part", Icon::Plus, "Part").tip("Why part"),
+            HeaderButton::new("part-same", Icon::Plus, "Same part"),
+        ];
+        let header = Header::new("header")
+            .group([HeaderButton::new("tool", Icon::Plus, "Tool").tip("Why tool")])
+            .middle(HeaderSegments::new("parts", "Parts", parts));
+        let button = Button::new("button", "Resume").disabled(true);
+        div()
+            .size_full()
+            .child(header)
+            .child(button.tip("Connect first"))
+            .child(Button::new("same", "Close").tip("Close"))
+            .child(IconButton::new("icon", Icon::Plus, "Add").tip("Add a file"))
+            .child(IconButton::new("icon-same", Icon::Plus, "Plus"))
+            .child(LinkButton::new("link", "More").tip("Opens the browser"))
+            .child(Checkbox::new("check", "Keep", true).tip("For a day"))
+            .child(RadioGroup::new(
+                "radio",
+                "Radio",
+                1,
+                choices("Why radio"),
+                |_, _, _| {},
+            ))
+            .child(Segmented::new(
+                "segments",
+                "Segments",
+                1,
+                choices("Why segment"),
+                |_, _, _| {},
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_says_what_stands_beside_the_pointer(cx: &mut TestAppContext) {
+    if !reads("a_screen_reader_says_what_stands_beside_the_pointer") {
+        return;
+    }
+    cx.update(|cx| {
+        gpui_lamina::draw_all();
+        gpui_lamina::init(cx);
+    });
+    let window = cx.open_window(size(px(700.), px(500.)), |window, cx| {
+        let view = cx.new(|_| Tips);
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        settle(window, cx);
+        let tree = window.debug_a11y_tree_json().expect("a tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let mut said: Vec<_> = tree["nodes"].as_object().unwrap().values().collect();
+        said.retain(|it| {
+            ["Button", "Link", "CheckBox", "RadioButton"]
+                .iter()
+                .any(|role| it["aria"]["role"] == **role)
+        });
+        let mut said: Vec<_> = said
+            .iter()
+            .map(|it| {
+                (
+                    it["aria"]["label"].as_str().unwrap(),
+                    it["aria"]["description"].as_str(),
+                )
+            })
+            .collect();
+        said.sort_unstable();
+        let expected = [
+            ("Add", Some("Add a file")),
+            ("Close", None),
+            ("Keep", Some("For a day")),
+            ("More", Some("Opens the browser")),
+            ("One", Some("Below\nWhy radio")),
+            ("One", Some("Why segment")),
+            ("Part", Some("Why part")),
+            ("Plus", None),
+            ("Resume", Some("Connect first")),
+            ("Same part", None),
+            ("Tool", Some("Why tool")),
+            ("Two", None),
+            ("Two", None),
+        ];
+        assert_eq!(said, expected);
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn more_than_one_row_can_be_chosen(cx: &mut TestAppContext) {
     let (window, page) = files(cx);

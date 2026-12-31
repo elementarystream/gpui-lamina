@@ -4,7 +4,7 @@ use crate::Glyph;
 use crate::around;
 use crate::control;
 use crate::icons::{Spot, mark};
-use crate::text::tip;
+use crate::text::tipped;
 use crate::theme::{palette, size};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -208,9 +208,10 @@ impl RenderOnce for Button {
                     cx,
                 ))
             })
-            .when_some(self.tip.or(alone.then_some(self.label)), |it, text| {
-                it.tooltip(tip(text))
-            })
+            .when_some(
+                self.tip.or(alone.then(|| self.label.clone())),
+                |it, text| tipped(it, &self.label, None, text),
+            )
             // Also while it is disabled, else a button that is disabled by its
             // own click would lose the keyboard, and with it the sheet around
             // it.
@@ -318,7 +319,10 @@ impl RenderOnce for IconButton {
             .when(self.is_active, |it| it.bg(p.pressed))
             .rounded(px(control::RADIUS))
             .child(mark(self.icon, Spot::Button, color, window).element)
-            .tooltip(tip(self.tip.unwrap_or(self.label)))
+            .map(|it| {
+                let text = self.tip.unwrap_or_else(|| self.label.clone());
+                tipped(it, &self.label, None, text)
+            })
             .track_focus(&focus)
             .when(ring, |it| {
                 it.child(control::focus_ring(control::RADIUS, &p))
@@ -410,8 +414,8 @@ impl RenderOnce for LinkButton {
                 let own = if icon.lack() > 0. { -3. } else { 0. };
                 div().ml(px(own)).child(icon.element)
             }))
-            .child(self.label)
-            .when_some(self.tip, |it, text| it.tooltip(tip(text)))
+            .child(self.label.clone())
+            .when_some(self.tip, |it, text| tipped(it, &self.label, None, text))
             .track_focus(&focus)
             .when(ring, |it| {
                 it.child(control::focus_ring(control::RADIUS, &p))

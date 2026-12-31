@@ -6,7 +6,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     AnyView, App, AppContext as _, Context, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement, Styled as _, Window, div, px,
 };
 
 /// An element with an id that the UI tests of an app can find. Without the
@@ -16,6 +16,22 @@ pub(crate) type Found = gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>>
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// Shows a text beside the pointer. A screen reader says it after the name and
+/// what stands below that, unless it is the name.
+pub(crate) fn tipped<E: StatefulInteractiveElement>(
+    it: E,
+    name: &str,
+    note: Option<&str>,
+    text: SharedString,
+) -> E {
+    let it = match note {
+        _ if text == name => it,
+        Some(note) if text != note => it.aria_description(format!("{note}\n{text}")),
+        _ => it.aria_description(text.clone()),
+    };
+    it.tooltip(tip(text))
 }
 
 /// The box of a tooltip. It stands on its own only where an app places it.
