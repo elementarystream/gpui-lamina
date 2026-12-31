@@ -8,11 +8,12 @@ use gpui_kit::base::GlobalState;
 use gpui_kit::component::{window_corner_radii, window_paddings};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, BoxShadow, ContentMask, Corners, Div, ElementId, FocusHandle, Font,
-    FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
-    Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _, PathBuilder,
-    PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun, WeakFocusHandle,
-    Window, WindowControlArea, black, canvas, div, hsla, point, px, transparent_black, white,
+    App, Bounds, BoxShadow, ContentMask, Corners, Decorations, Div, Edges, ElementId, FocusHandle,
+    Font, FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _,
+    IntoElement, Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
+    WeakFocusHandle, Window, WindowControlArea, black, canvas, div, hsla, point, px,
+    transparent_black, white,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -200,12 +201,26 @@ pub fn window_area(window: &Window) -> Bounds<Pixels> {
     )
 }
 
-/// Gives an element that covers the window the round corners that the toolkit
-/// draws one with on Linux. That clips what is in the window, but not what a
-/// `deferred` draws over it.
-pub(crate) fn in_corners(it: Div, window: &Window, cx: &App) -> Div {
+/// Lays `it`, which is `deferred`, over the window from `top` on, with the line
+/// that the toolkit draws round the window on Linux, and in the corners of that.
+pub(crate) fn over_frame(it: Div, top: Pixels, window: &Window, cx: &App) -> Div {
     let round = window_corner_radii(window, cx);
-    it.rounded_tl(round.top_left)
+    // There is no such line at an edge that touches another window or the screen.
+    let line = |is_free: bool| px(if is_free { -1. } else { 0. });
+    let line = match window.window_decorations() {
+        Decorations::Client { tiling } => Edges {
+            top: line(!tiling.top),
+            right: line(!tiling.right),
+            bottom: line(!tiling.bottom),
+            left: line(!tiling.left),
+        },
+        Decorations::Server => Edges::default(),
+    };
+    it.top(top + line.top)
+        .right(line.right)
+        .bottom(line.bottom)
+        .left(line.left)
+        .rounded_tl(round.top_left)
         .rounded_tr(round.top_right)
         .rounded_bl(round.bottom_left)
         .rounded_br(round.bottom_right)

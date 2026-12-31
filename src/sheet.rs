@@ -4,7 +4,7 @@
 
 use crate::around::{Around, Within};
 use crate::baseline::Line;
-use crate::control::{self, Float, cancels, in_corners};
+use crate::control::{self, Float, cancels, over_frame};
 use crate::drawn::is_drawn;
 use crate::header::buttons::over_veil;
 use crate::motion::{Kind, Look, Stage};
@@ -609,8 +609,7 @@ pub(crate) fn veil(
     });
     let covered = covered.unwrap_or_default();
     let part = || div().absolute().bg(p.scrim.opacity(strength));
-    let cloth = part().top(covered.height).left_0().right_0().bottom_0();
-    let cloth = in_corners(cloth, window, cx);
+    let cloth = over_frame(part(), covered.height, window, cx);
     let veil = blind()
         .flex()
         .items_center()

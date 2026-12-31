@@ -44,7 +44,7 @@ impl Look {
     fn width(self) -> (f32, f32) {
         match self {
             // From the disc, 11 to the edge of the window with the line round that.
-            Self::Gnome => (37., 3.5),
+            Self::Gnome => (37., 4.),
             _ => (46., 0.),
         }
     }
@@ -146,7 +146,7 @@ impl Buttons {
             let (each, rest) = self.look.width();
             match parts.len() {
                 0 => 0.,
-                count => (count as f32 * each + rest).ceil(),
+                count => count as f32 * each + rest,
             }
         };
         (width(&self.left), width(&self.right))
@@ -161,13 +161,23 @@ impl Buttons {
     /// `is_dim` leaves out what a veil over them lets through.
     fn show(self, height: f32, is_dim: bool, window: &Window, cx: &App) -> [Div; 2] {
         let (_, rest) = self.look.width();
-        let side = |parts: Vec<Part>| {
+        let is_gnome = self.look == Look::Gnome;
+        let side = |parts: Vec<Part>, is_left: bool| {
             let parts = parts.into_iter();
-            let parts = parts.map(|it| button(it, self.look, is_dim, window, cx));
+            let parts = parts.map(|it| {
+                let button = button(it, self.look, is_dim, window, cx);
+                // The disc is in the middle but for half a pixel, which would blur it
+                // or move it at one side of the window.
+                match is_left {
+                    _ if !is_gnome => button,
+                    true => button.justify_start().pl(px(6.)),
+                    false => button.justify_end().pr(px(6.)),
+                }
+            });
             let row = div().absolute().top_0().h(px(height)).flex();
             row.children(parts.collect::<Vec<_>>())
         };
-        let (left, right) = (side(self.left), side(self.right));
+        let (left, right) = (side(self.left, true), side(self.right, false));
         [left.left_0().pl(px(rest)), right.right_0().pr(px(rest))]
     }
 }
