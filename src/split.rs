@@ -121,7 +121,8 @@ impl Split {
 
     /// Whether there is a line between the header and the contents, as there is
     /// if the app does not say it. Contents that bring an edge of their own can
-    /// do without.
+    /// do without. In full screen macOS 26 draws it all the same, over the
+    /// sidebar, too.
     pub fn line(mut self, line: bool) -> Self {
         self.line = line;
         self
