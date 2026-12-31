@@ -82,7 +82,7 @@ use gpui as _;
 pub use alert::Alert;
 pub use button::{Button, IconButton, LinkButton};
 pub use capsule::{Capsule, CapsuleButton};
-pub use control::{TabStops, set_tab_stops, tabs_to_all};
+pub use control::{TabStops, set_tab_stops, tabs_to_all, window_area};
 pub use drawn::draw_all;
 pub use figure::{Figure, Share};
 pub use form::{
@@ -107,7 +107,7 @@ pub use sheet::Sheet;
 pub use sign::{Badge, StatusDot, Tone};
 pub use slider::Slider;
 pub use spinner::{Spinner, spinner};
-pub use split::Split;
+pub use split::{Card, Split};
 pub use switch::{PathField, Switch};
 pub use table::Table;
 pub use text::{Tooltip, section_label};

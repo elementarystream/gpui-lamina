@@ -188,9 +188,10 @@ pub(crate) fn glass_ink(disabled: bool, p: &Palette, window: &Window) -> Hsla {
     }
 }
 
-/// Where the contents of the window are. On Linux the toolkit can draw the edge
-/// and the shadow of a window, which lie in its own bounds then.
-pub(crate) fn inside(window: &Window) -> Bounds<Pixels> {
+/// Where the contents of the window are, for an app that lays something out by
+/// the size of the window. On Linux the toolkit can draw the edge and the shadow
+/// of a window, and those count in `Window::viewport_size`.
+pub fn window_area(window: &Window) -> Bounds<Pixels> {
     let round = window_paddings(window);
     let room = window.viewport_size();
     Bounds::from_corners(

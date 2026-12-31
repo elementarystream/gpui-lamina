@@ -6,7 +6,8 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ### Added
 
-- `Header` has the buttons of the window on Windows and Linux, as Windows 10, Windows 11 and GNOME draw them, in place of the title bar of the system. On Linux a window needs `Header::decorations()` in the `window_decorations` of its options for that, and an app that asks before a window closes says so with `Header::should_close`, too.
+- `Header` has the buttons of the window on Windows and Linux, as Windows 10, Windows 11 and GNOME draw them, in place of the title bar of the system. On Linux a window needs `Header::decorations()` in the `window_decorations` of its options for that, and an app that asks before a window closes does it with `Header::on_should_close`.
+- `Split::card`, `sidebar_room` and `header_room`, and `window_area`: the measures for an app that lays its contents out by numbers, so that it has no cases for each system.
 - `Words`: `maximize` and `restore`.
 
 ### Changed

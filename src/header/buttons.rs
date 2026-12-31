@@ -16,7 +16,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StrokeOptions, Styled as _, Window, WindowButton,
     WindowControlArea, WindowId, canvas, div, point, px, rgb, white,
 };
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -24,8 +24,8 @@ use std::sync::OnceLock;
 /// How high they are over the tabs of a header.
 pub(super) const OVER_TABS: f32 = 32.;
 
-/// Whether the window may close. The same as for `on_window_should_close`.
-pub(super) type Asks = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+/// Whether the window may close.
+type Asks = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 /// Whose buttons they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +93,14 @@ pub(super) fn is_tried() -> bool {
     Look::tried().is_some()
 }
 
+/// The room that the buttons of the window take from its header.
+pub(crate) fn room(window: &Window, cx: &App) -> f32 {
+    Buttons::of(window, cx).map_or(0., |it| {
+        let (left, right) = it.widths();
+        left + right
+    })
+}
+
 /// A button, and whether it is on.
 type Part = (WindowButton, bool);
 
@@ -101,12 +109,11 @@ pub(super) struct Buttons {
     look: Look,
     left: Vec<Part>,
     right: Vec<Part>,
-    asks: Option<Asks>,
 }
 
 impl Buttons {
     /// None where the system draws them, and in full screen.
-    pub fn of(asks: Option<Asks>, window: &Window, cx: &App) -> Option<Self> {
+    pub fn of(window: &Window, cx: &App) -> Option<Self> {
         let look = Look::of(window, cx)?;
         let all = [
             WindowButton::Minimize,
@@ -129,7 +136,6 @@ impl Buttons {
             look,
             left: parts(left),
             right: parts(right),
-            asks,
         })
     }
 
@@ -147,11 +153,7 @@ impl Buttons {
 
     /// Lays them over a header, at whose top they are `height` high.
     pub fn draw(self, height: f32, window: &mut Window, cx: &mut App) -> [Div; 2] {
-        let over = Over {
-            height,
-            asks: self.asks.clone(),
-        };
-        Known::note(over, window, cx);
+        Known::note(height, window, cx);
         self.show(height, false, window, cx)
     }
 
@@ -160,7 +162,7 @@ impl Buttons {
         let (_, rest) = self.look.width();
         let side = |parts: Vec<Part>| {
             let parts = parts.into_iter();
-            let parts = parts.map(|it| button(it, self.look, is_dim, &self.asks, window, cx));
+            let parts = parts.map(|it| button(it, self.look, is_dim, window, cx));
             let row = div().absolute().top_0().h(px(height)).flex();
             row.children(parts.collect::<Vec<_>>())
         };
@@ -182,14 +184,7 @@ fn parts(look: Look, all: impl Iterator<Item = WindowButton>, can: (bool, bool))
     parts.filter(|(_, is_on)| *is_on || any).collect()
 }
 
-fn button(
-    (part, is_on): Part,
-    look: Look,
-    is_dim: bool,
-    asks: &Option<Asks>,
-    window: &Window,
-    cx: &App,
-) -> Found {
+fn button((part, is_on): Part, look: Look, is_dim: bool, window: &Window, cx: &App) -> Found {
     let p = palette(cx);
     let is_active = window.is_window_active();
     let is_large = window.is_maximized();
@@ -262,15 +257,14 @@ fn button(
             })
         })
         .child(mark);
-    let act = {
-        let asks = asks.clone();
-        move |window: &mut Window, cx: &mut App| match part {
-            WindowButton::Minimize => window.minimize_window(),
-            WindowButton::Maximize => window.zoom_window(),
-            WindowButton::Close => {
-                if asks.as_ref().is_none_or(|it| it(window, cx)) {
-                    window.remove_window();
-                }
+    let act = move |window: &mut Window, cx: &mut App| match part {
+        WindowButton::Minimize => window.minimize_window(),
+        WindowButton::Maximize => window.zoom_window(),
+        WindowButton::Close => {
+            let id = window.window_handle().window_id();
+            let asks = cx.try_global::<Asked>().and_then(|it| it.0.get(&id));
+            if asks.cloned().is_none_or(|it| it(window, cx)) {
+                window.remove_window();
             }
         }
     };
@@ -442,27 +436,39 @@ fn shapes(
     }
 }
 
-/// How high the buttons of a window are, and what its closing asks.
-#[derive(Clone)]
-struct Over {
-    height: f32,
-    asks: Option<Asks>,
+/// What the windows ask before they close.
+#[derive(Default)]
+struct Asked(HashMap<WindowId, Asks>);
+
+impl Global for Asked {}
+
+/// Asks this before the window closes, by whatever button.
+pub(super) fn ask(window: &Window, cx: &mut App, asks: Asks) {
+    let ask = asks.clone();
+    window.on_window_should_close(cx, move |window, cx| ask(window, cx));
+    if !cx.has_global::<Asked>() {
+        cx.set_global(Asked::default());
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<Asked>().0.remove(&id);
+        })
+        .detach();
+    }
+    let id = window.window_handle().window_id();
+    cx.global_mut::<Asked>().0.insert(id, asks);
 }
 
-/// The windows whose headers have buttons. The headers hold what is here, so it
-/// goes with them.
+/// The windows whose headers have buttons, and how high those are. The headers
+/// hold what is here, so it goes with them.
 #[derive(Default)]
-struct Known(HashMap<WindowId, Weak<RefCell<Over>>>);
+struct Known(HashMap<WindowId, Weak<Cell<f32>>>);
 
 impl Global for Known {}
 
 impl Known {
-    fn note(over: Over, window: &mut Window, cx: &mut App) {
-        let held = window.use_keyed_state("window-buttons", cx, |_, _| {
-            Rc::new(RefCell::new(over.clone()))
-        });
+    fn note(height: f32, window: &mut Window, cx: &mut App) {
+        let held = window.use_keyed_state("window-buttons", cx, |_, _| Rc::new(Cell::new(height)));
         let held = held.read(cx).clone();
-        *held.borrow_mut() = over;
+        held.set(height);
         let (id, held) = (window.window_handle().window_id(), Rc::downgrade(&held));
         let known = cx.try_global::<Self>().and_then(|it| it.0.get(&id));
         if !known.is_some_and(|it| it.ptr_eq(&held)) {
@@ -472,22 +478,21 @@ impl Known {
         }
     }
 
-    fn of(window: &Window, cx: &App) -> Option<Over> {
+    fn height(window: &Window, cx: &App) -> Option<f32> {
         let id = window.window_handle().window_id();
-        let over = cx.try_global::<Self>()?.0.get(&id)?.upgrade()?;
-        let over = over.borrow().clone();
-        Some(over)
+        let height = cx.try_global::<Self>()?.0.get(&id)?.upgrade()?;
+        Some(height.get())
     }
 }
 
 /// What a window still has over a veil: its upper edge moves it, and its
 /// buttons go on. The title bar of a system is above that, too.
 pub(crate) fn over_veil(window: &Window, cx: &App) -> Option<Div> {
-    let over = Known::of(window, cx)?;
-    let buttons = Buttons::of(over.asks, window, cx)?;
+    let height = Known::height(window, cx)?;
+    let buttons = Buttons::of(window, cx)?;
     let strip = div().absolute().top_0().left_0().w_full();
     let strip = strip.h(px(HEIGHT)).occlude();
-    let buttons = buttons.show(over.height, true, window, cx);
+    let buttons = buttons.show(height, true, window, cx);
     Some(window_drag(strip).children(buttons))
 }
 
@@ -498,7 +503,6 @@ mod tests {
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext, size};
-    use std::cell::Cell;
 
     thread_local! {
         /// The buttons of this test.
@@ -521,24 +525,17 @@ mod tests {
     }
 
     struct Page {
-        may_close: bool,
         has_header: bool,
-        asked: Rc<Cell<usize>>,
     }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let (asked, may_close) = (self.asked.clone(), self.may_close);
             let button = |id: &'static str| HeaderButton::text(id, id);
             let header = Header::new("header")
                 .title(HeaderTitle::new("A name", "What it does"))
                 .group([button("one of them")])
                 .group([button("another one")])
-                .group([HeaderButton::new("last", Icon::Plus, "Last")])
-                .should_close(move |_, _| {
-                    asked.set(asked.get() + 1);
-                    may_close
-                });
+                .group([HeaderButton::new("last", Icon::Plus, "Last")]);
             div()
                 .size_full()
                 .when(self.has_header, |it| it.child(header))
@@ -554,13 +551,13 @@ mod tests {
             let asked = Rc::new(Cell::new(0));
             let mut page = None;
             for (width, has_more) in [(700., false), (420., true)] {
-                let asked = asked.clone();
+                let asks = asked.clone();
                 let window = cx.open_window(size(px(width), px(300.)), |window, cx| {
-                    let view = cx.new(|_| Page {
-                        may_close: false,
-                        has_header: true,
-                        asked,
+                    Header::on_should_close(window, cx, move |_, _| {
+                        asks.set(asks.get() + 1);
+                        false
                     });
+                    let view = cx.new(|_| Page { has_header: true });
                     page = Some(view.clone());
                     Root::new(view, window, cx)
                 });
@@ -578,9 +575,9 @@ mod tests {
                     let close = window.find("window-close");
                     assert_eq!(close.label(), Some("Close"));
                     assert!(close.bounds().left() > end);
-                    let before = page.read(cx).asked.get();
+                    let before = asked.get();
                     window.click("window-close", cx);
-                    assert_eq!(page.read(cx).asked.get(), before + 1);
+                    assert_eq!(asked.get(), before + 1);
                     // It may not, so it is still there.
                     window.render_frame(cx);
                     // A veil has them as long as the header does.

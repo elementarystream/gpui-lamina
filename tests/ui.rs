@@ -882,6 +882,9 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         assert_eq!(left(window), px(200.));
         assert_eq!(window.find("sidebar-toggle").label(), Some("Hide Sidebar"));
         // Both parts are below the header, which goes over the whole width.
+        assert_eq!(Split::header_room(200., false, window, cx), 800.);
+        assert_eq!(Split::sidebar_room(200.), 199.);
+        assert!(Split::card(false).is_flush());
         let top = |window: &Window, id: &'static str| window.find(id).bounds().top();
         assert_eq!(top(window, "in-sidebar"), px(60.));
         assert_eq!(top(window, "in-content"), px(52.));

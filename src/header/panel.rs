@@ -171,7 +171,7 @@ pub(super) fn drawn(
         }
     };
     let look = open.stage.look(Kind::Popover, window, cx);
-    let height = control::inside(window).size.height;
+    let height = control::window_area(window).size.height;
     let body = body(panel, open, leaves, height, cx);
     let (child, frame) = framed(body, look, &p);
     let layer = Layer {
@@ -182,7 +182,7 @@ pub(super) fn drawn(
         look,
         place: Box::new(move |_, size, window, _| {
             let button = spots.of(&id)?;
-            Some(under(button, size, control::inside(window)))
+            Some(under(button, size, control::window_area(window)))
         }),
         painted: Box::new(|| {}),
         arrow: Arrow::new(&p),
@@ -223,7 +223,7 @@ pub(super) fn native(
         }
         None => Look::STILL,
     };
-    let height = control::inside(window).size.height;
+    let height = control::window_area(window).size.height;
     let body = body(panel, open, leaves, height, cx);
     let layer = Layer {
         child: div().opacity(look.opacity).child(body).into_any_element(),

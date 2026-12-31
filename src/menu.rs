@@ -1052,7 +1052,7 @@ fn list(
                 child: inner.into_any_element(),
                 place: Box::new(move |menu, size, window, _| {
                     let top = px(top) + scrolled.offset().y;
-                    Some(aside(menu, top, size, control::inside(window)).into())
+                    Some(aside(menu, top, size, control::window_area(window)).into())
                 }),
                 ..Layer::default()
             }
@@ -1070,7 +1070,7 @@ fn list(
         .flex()
         .flex_col()
         .p(px(PADDING))
-        .max_h(control::inside(window).size.height - px(2. * EDGE))
+        .max_h(control::window_area(window).size.height - px(2. * EDGE))
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .when(level == 0, |it| it.min_w(menu.least))

@@ -7,8 +7,8 @@
 //! [`crate::header::is_native`] says that the system draws the header, it draws
 //! the sidebar, too.
 
-use crate::control::{Corner, in_corners};
-use crate::header::{Act, HEIGHT, Header, HeaderButton, Opens, Start, is_native};
+use crate::control::{Corner, in_corners, window_area};
+use crate::header::{Act, HEIGHT, Header, HeaderButton, Opens, Start, buttons, is_native};
 use crate::platform::split::Pane;
 use crate::text::Found;
 use crate::theme::palette;
@@ -134,6 +134,59 @@ impl Split {
     pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.toggle = Some(Rc::new(toggle));
         self
+    }
+}
+
+/// How a picture, or another part with an edge of its own, stands in the
+/// contents of a [`Split`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Card {
+    /// What is free at both sides of it and below it.
+    pub gap: f32,
+    /// The radius of its corners.
+    pub corner: f32,
+}
+
+impl Card {
+    /// Whether it touches the header, which has its line then.
+    pub fn is_flush(self) -> bool {
+        self.gap <= 0.
+    }
+}
+
+/// What an app needs that lays its contents out by numbers. They are not the
+/// same for the panel of the system and for a drawn sidebar, so an app asks for
+/// them and has no cases of its own.
+impl Split {
+    /// That of a picture that fills the contents: a card with the corners of the
+    /// panel of the system beside that, and up to the edges elsewhere. An app
+    /// with such a card has [`Self::line`] for it: `line(card.is_flush())`.
+    pub fn card(shut: bool) -> Card {
+        match is_native() && !shut {
+            true => Card {
+                gap: PANEL_GAP,
+                corner: PANEL_RADIUS,
+            },
+            false => Card::default(),
+        }
+    }
+
+    /// The room for the contents of a sidebar, where that of the split is
+    /// [`Self::width`].
+    pub fn sidebar_room(width: f32) -> f32 {
+        // The line is in a drawn one.
+        width - if is_native() { PANEL_GAP } else { 1. }
+    }
+
+    /// How wide the header is, without the buttons that the window has at its
+    /// end, for an app that leaves out words where there is little room.
+    pub fn header_room(width: f32, shut: bool, window: &Window, cx: &App) -> f32 {
+        let whole = f32::from(window_area(window).size.width);
+        match is_native() {
+            true if shut => whole,
+            true => whole - width,
+            false => whole - buttons::room(window, cx),
+        }
     }
 }
 

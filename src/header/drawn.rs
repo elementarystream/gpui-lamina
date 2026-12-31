@@ -189,7 +189,7 @@ pub(super) fn bar(mut header: Header, spots: &Spots, window: &mut Window, cx: &m
     let marks = Capsules::default();
     let disabled = header.disabled;
     let has_leading = !header.leading.is_empty();
-    let own_buttons = Buttons::of(header.should_close.take(), window, cx);
+    let own_buttons = Buttons::of(window, cx);
     let (left, right) = own_buttons.as_ref().map_or((0., 0.), Buttons::widths);
     let moves = moves_window(&own_buttons);
     let lights = cfg!(target_os = "macos") && !window.is_fullscreen() && own_buttons.is_none();
@@ -738,7 +738,7 @@ pub(super) fn tabs(header: &Header, tabs: Tabs, window: &mut Window, cx: &mut Ap
         .whitespace_nowrap()
         .child(name)
         .child(row);
-    let own_buttons = Buttons::of(header.should_close.clone(), window, cx);
+    let own_buttons = Buttons::of(window, cx);
     let moves = moves_window(&own_buttons);
     let bar = match own_buttons {
         Some(it) => bar.children(it.draw(buttons::OVER_TABS, window, cx)),

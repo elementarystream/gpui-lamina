@@ -353,7 +353,6 @@ pub struct Header {
     pub(crate) start: Start,
     /// Whether there is a line under it, if the app says so.
     pub(crate) line: Option<bool>,
-    should_close: Option<buttons::Asks>,
 }
 
 impl Header {
@@ -371,7 +370,6 @@ impl Header {
             disabled: false,
             start: Start::default(),
             line: None,
-            should_close: None,
         }
     }
 
@@ -398,6 +396,17 @@ impl Header {
     /// in it, and the header has none.
     pub fn decorations() -> Option<WindowDecorations> {
         cfg!(target_os = "linux").then_some(WindowDecorations::Client)
+    }
+
+    /// Asks before the window closes, and whether it may. An app calls this in
+    /// place of `Window::on_window_should_close`, of which the button of a drawn
+    /// header knows nothing on Linux.
+    pub fn on_should_close(
+        window: &Window,
+        cx: &mut App,
+        ask: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) {
+        buttons::ask(window, cx, Rc::new(ask));
     }
 
     /// The title bar of a window whose header has [`Self::tabs`].
@@ -474,15 +483,6 @@ impl Header {
     /// sheet cannot cover the header of the system.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Whether the window may close, for the button of the header that closes
-    /// it. This is for Linux, where the toolkit asks the function of
-    /// `Window::on_window_should_close` only for the buttons of the desktop: an
-    /// app that has one gives it here, too.
-    pub fn should_close(mut self, ask: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
-        self.should_close = Some(Rc::new(ask));
         self
     }
 

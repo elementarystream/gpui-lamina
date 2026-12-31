@@ -154,7 +154,7 @@ impl RenderOnce for Popover {
         let first = self.focus.unwrap_or_else(|| focus.clone());
         let (escape, outside) = (close.clone(), close);
         let marked = button.clone();
-        let inside = control::inside(window);
+        let inside = control::window_area(window);
         let panel = div()
             .id(self.id.clone())
             .test_support()
@@ -206,7 +206,7 @@ impl RenderOnce for Popover {
                 if marked.replace(bounds) != bounds {
                     window.on_next_frame(|window, _| window.refresh());
                 }
-                let inside = control::inside(window);
+                let inside = control::window_area(window);
                 let (room, bounds) = (inside.size, within(bounds, inside));
                 let (left, arrow) = beside(bounds.center().x, size.width, room.width);
                 let (is_above, top) = side(bounds, size.height, room.height, above);
