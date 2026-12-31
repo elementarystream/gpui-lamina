@@ -9,8 +9,21 @@
 //!
 //! # The font
 //!
-//! The font is that of the system. A feature of the crate brings another one to
-//! an app on Windows and Linux; macOS keeps its own:
+//! The font is that of the system. An app names another one that the computer has
+//! with [`set_font`], such as Segoe UI, which Windows does not have as its own
+//! in every language:
+//!
+//! ```no_run
+//! # fn start(cx: &mut gpui_kit::App) {
+//! gpui_lamina::init(cx);
+//! if cfg!(windows) {
+//!     gpui_lamina::set_font("Segoe UI", cx);
+//! }
+//! # }
+//! ```
+//!
+//! A feature of the crate brings one to an app on Windows and Linux; macOS keeps
+//! its own:
 //!
 //! - `pretendard`: Pretendard, also with Korean. It makes the app 6.7 MB larger.
 //! - `pretendard-std`: Pretendard Std, for an app without Korean, 0.9 MB. A
@@ -123,7 +136,7 @@ pub use split::{Card, Split};
 pub use switch::{PathField, Switch};
 pub use table::Table;
 pub use text::{Tooltip, section_label};
-pub use theme::{Look, Mode, Palette, Theme, palette, set_look, theme};
+pub use theme::{Look, Mode, Palette, Theme, palette, set_font, set_look, theme};
 pub use window_controls::WindowControls;
 pub use window_frames::WindowFrames;
 pub use words::{Words, set_words};

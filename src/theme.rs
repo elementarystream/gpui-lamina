@@ -440,6 +440,11 @@ impl Look {
 /// Changes the colours of the app and redraws its windows.
 pub fn set_look(look: Look, cx: &mut App) {
     cx.set_global(look);
+    again(cx);
+}
+
+/// Makes the theme anew, if there is one, after a choice of the app.
+fn again(cx: &mut App) {
     if let Some(theme) = cx.try_global::<Theme>() {
         let theme = Theme::new(theme.mode, cx);
         install(theme, cx);
@@ -505,6 +510,26 @@ pub(crate) fn bring_font(cx: &mut App) {
     }
 }
 
+/// The font that an app chose, if there is one of that name.
+struct Chosen(Option<SharedString>);
+
+impl Global for Chosen {}
+
+/// Gives the app the font `family` in place of that of the system and of a
+/// feature of the crate, and redraws its windows. The computer has to have it,
+/// or the app has added it with `add_fonts`. If not, the app keeps the other one.
+/// The system chooses a font for the letters that it lacks.
+pub fn set_font(family: impl Into<SharedString>, cx: &mut App) {
+    let family = family.into();
+    let installed = cx.text_system().all_font_names();
+    let is_there = installed.iter().any(|it| *it == *family);
+    if !is_there {
+        log::warn!("no font {family}");
+    }
+    cx.set_global(Chosen(is_there.then_some(family)));
+    again(cx);
+}
+
 impl Theme {
     fn new(mode: Mode, cx: &App) -> Self {
         let look = cx.try_global::<Look>().copied().unwrap_or_default();
@@ -525,6 +550,9 @@ impl Theme {
         }
         if let Some(font) = cx.try_global::<Brought>() {
             theme.font = font.0.into();
+        }
+        if let Some(Chosen(Some(font))) = cx.try_global() {
+            theme.font = font.clone();
         }
         theme
     }
@@ -774,6 +802,25 @@ mod tests {
             first_of(&["Inter", "DejaVu Sans"], &installed),
             "DejaVu Sans"
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_app_chooses_its_font(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            let usual = theme(cx).font.clone();
+            // There are no fonts in a test.
+            set_font("Segoe UI", cx);
+            assert_eq!(theme(cx).font, usual);
+            cx.set_global(Chosen(Some("Segoe UI".into())));
+            let other = match theme(cx).mode {
+                Mode::Light => Mode::Dark,
+                Mode::Dark => Mode::Light,
+            };
+            install(Theme::new(other, cx), cx);
+            assert_eq!(theme(cx).font, "Segoe UI");
+            assert_eq!(KitTheme::global(cx).font_family, "Segoe UI");
+        });
     }
 
     #[test]
