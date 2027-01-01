@@ -994,8 +994,10 @@ fn a_sidebar_gets_another_width_and_goes(cx: &mut TestAppContext) {
         drag(220., &[250., 300.], window, cx);
         assert_eq!(page.read(cx).width, 300.);
         // One drag can shut it and open it again.
-        drag(300., &[200., 60.], window, cx);
+        drag(300., &[290., 200., 160., 60.], window, cx);
         assert!(page.read(cx).is_shut);
+        // It comes back as wide as it was before.
+        assert_eq!(page.read(cx).width, 300.);
         assert!(window.try_find("in-sidebar").is_none());
         assert_eq!(left(window), px(0.));
         let toggle = window.find("sidebar-toggle");
