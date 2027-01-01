@@ -877,7 +877,7 @@ fn main() {
     gpui_kit::application().with_assets(Icons).run(|cx| {
         gpui_lamina::init(cx);
         menu_bar::install("Gallery", env!("CARGO_PKG_VERSION"), Vec::new(), cx);
-        let bounds = Bounds::centered(None, area(px(1160.), px(960.)), cx);
+        let bounds = Bounds::centered(None, area(px(1240.), px(960.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(Header::title_bar("Gallery")),
