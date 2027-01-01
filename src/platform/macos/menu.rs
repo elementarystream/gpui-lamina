@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem,
     NSScreen, NSView,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSString};
+use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -402,19 +402,24 @@ fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize
         NSPoint::new(x, y)
     };
     let ways = Ways::of_system();
-    let height = menu.size().height;
+    let NSSize { width, height } = menu.size();
     // With its corner there, or on the other side of what opens it. `by` is a
     // place on the screen that it opens on.
     let free = |x: f64, by: f64, top: f64, other: Option<f64>| {
         let room = room(view, NSPoint::new(x, by), mtm);
-        let top = room.map_or(top, |it| fitted(top, other, height, it));
+        let top = room.map_or(top, |(_, it)| fitted(top, other, height, it));
         (None, on_view(x, top + ABOVE))
     };
     let (item, at) = match place {
         // As the system places its own.
         Place::Pointer(Point { x, y }) => {
             let (x, y) = (points(x), points(y));
-            free(x + 1., y, y - 1. - ABOVE, None)
+            // It is on the other side of the pointer at the edge of the screen,
+            // but not over it at the lower end.
+            let room = room(view, NSPoint::new(x, y), mtm);
+            let right = x + 1.;
+            let left = room.map_or(right, |(it, _)| fitted(right, Some(x - width), width, it));
+            free(left, y, y - 1. - ABOVE, None)
         }
         Place::Below(button) | Place::Above(button) => {
             let (x, y, _, bottom) = edges(button);
@@ -425,7 +430,12 @@ fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize
             };
             free(x - ways.before, (y + bottom) / 2., top, Some(other))
         }
-        Place::Corner(Point { x, y }) => free(points(x), points(y), points(y), None),
+        Place::Corner(Point { x, y }, begins) => {
+            let (x, y) = (points(x), points(y));
+            let begins = begins.map(points);
+            let by = begins.unwrap_or(y);
+            free(x, by, y, begins.map(|it| it + 1. - height))
+        }
         Place::Row(row) => {
             let (x, y, _, bottom) = edges(row);
             free(
@@ -451,9 +461,12 @@ fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize
     Some((chosen / VERSION, chosen % VERSION))
 }
 
-/// From where to where the screen at that place has room for a menu, all counted
-/// from the top of the view. The system cuts one that goes beyond.
-fn room(view: &NSView, by: NSPoint, mtm: MainThreadMarker) -> Option<(f64, f64)> {
+/// From where to where the screen at that place has room for a menu, across and
+/// down, all counted from the corner of the view. The system cuts one that goes
+/// beyond.
+fn room(view: &NSView, by: NSPoint, mtm: MainThreadMarker) -> Option<(Way, Way)> {
+    /// What the system leaves free at the edges of the screen, and at the Dock.
+    const EDGE: f64 = 6.;
     let window = view.window()?;
     let place = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
     let top = place.origin.y + place.size.height;
@@ -466,17 +479,25 @@ fn room(view: &NSView, by: NSPoint, mtm: MainThreadMarker) -> Option<(f64, f64)>
     let screens = NSScreen::screens(mtm);
     let screen = screens.iter().find(|it| has(it)).or(window.screen())?;
     let free = screen.visibleFrame();
-    Some((top - free.origin.y - free.size.height, top - free.origin.y))
+    let (left, lower) = (free.origin.x - place.origin.x, top - free.origin.y);
+    let within = |from: f64, length: f64| (from + EDGE, from + length - EDGE);
+    Some((
+        within(left, free.size.width),
+        within(lower - free.size.height, free.size.height),
+    ))
 }
 
-/// The top of a menu that is to be at `top`. Where that has no room for all of
-/// it, it goes to the `other` side, or else as far as it has to.
-fn fitted(top: f64, other: Option<f64>, height: f64, (from, to): (f64, f64)) -> f64 {
-    let fits = |top: &f64| *top >= from && top + height <= to;
+/// From where to where.
+type Way = (f64, f64);
+
+/// Where a menu of that length begins that is to begin `at` a place. Without room
+/// for all of it there it goes to the `other` side, or else as far as it has to.
+fn fitted(at: f64, other: Option<f64>, length: f64, (from, to): Way) -> f64 {
+    let fits = |at: &f64| *at >= from && at + length <= to;
     match other {
-        _ if fits(&top) => top,
+        _ if fits(&at) => at,
         Some(other) if fits(&other) => other,
-        _ => top.min(to - height).max(from),
+        _ => at.min(to - length).max(from),
     }
 }
 

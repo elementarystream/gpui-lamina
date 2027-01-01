@@ -401,5 +401,8 @@ impl RenderOnce for CapsuleButton {
 /// toolbar of the system.
 pub(crate) fn below(button: gpui_kit::Bounds<gpui_kit::Pixels>) -> Place {
     let corner = button.bottom_left();
-    Place::Corner(corner + gpui_kit::point(px(-6.), px(-1.)))
+    Place::Corner(
+        corner + gpui_kit::point(px(-6.), px(-1.)),
+        Some(button.top()),
+    )
 }
