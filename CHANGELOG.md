@@ -7,6 +7,7 @@ What changes for the apps that use this crate, and for the people who use those 
 ### Fixed
 
 - On macOS before 26 the traffic lights are in the middle of the header, no longer 1 point below it.
+- Two quick presses on a button of a drawn header that opens an alert or a sheet no longer maximize the window.
 
 ## [0.4.1] - 2027-01-01
 

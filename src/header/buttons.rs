@@ -626,4 +626,92 @@ mod tests {
         }
         TRIED.set(None);
     }
+
+    /// A header whose button opens a sheet.
+    struct Asking {
+        is_open: bool,
+    }
+
+    impl Render for Asking {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let open = cx.listener(|this, (), _, cx| {
+                this.is_open = true;
+                cx.notify();
+            });
+            let ask = HeaderButton::text("ask", "Ask").on_click(move |w, cx| open(&(), w, cx));
+            let p = palette(cx);
+            let veil = self
+                .is_open
+                .then(|| crate::sheet::veil(div().size(px(50.)), 1., &p, window, cx));
+            div()
+                .size_full()
+                .child(Header::new("header").group([ask]))
+                .children(veil)
+        }
+    }
+
+    /// Windows itself tells the clicks on its title bar.
+    #[cfg(not(target_os = "windows"))]
+    #[gpui_kit::test]
+    fn a_window_gets_larger_only_by_two_presses_on_its_title_bar(cx: &mut TestAppContext) {
+        use crate::control::tests::ENLARGED;
+        use gpui_kit::{MouseDownEvent, MouseUpEvent, PlatformInput};
+
+        crate::draw_all();
+        cx.update(crate::init);
+        TRIED.set(Some(Look::Gnome));
+        ENLARGED.set(0);
+        let mut page = None;
+        let window = cx.open_window(size(px(600.), px(300.)), |window, cx| {
+            let view = cx.new(|_| Asking { is_open: false });
+            page = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let page = page.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            let press = |position, click_count, window: &mut Window, cx: &mut App| {
+                window.render_frame(cx);
+                let (button, modifiers) = (MouseButton::Left, Default::default());
+                let down = MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                let up = MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                };
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                window.render_frame(cx);
+                ENLARGED.get()
+            };
+            window.render_frame(cx);
+            let free = point(px(100.), px(20.));
+            assert_eq!(press(free, 1, window, cx), 0);
+            assert_eq!(press(free, 2, window, cx), 1);
+            assert_eq!(press(free, 1, window, cx), 1);
+            // The button is under the veil by the second press.
+            let ask = window.find("ask").bounds().center();
+            assert_eq!(press(ask, 1, window, cx), 1);
+            assert!(page.read(cx).is_open);
+            assert_eq!(press(ask, 2, window, cx), 1);
+            // The veil leaves the upper edge of the window free.
+            assert_eq!(press(ask, 1, window, cx), 1);
+            assert_eq!(press(ask, 2, window, cx), 2);
+            // The same where the veil went in between.
+            assert_eq!(press(free, 1, window, cx), 2);
+            page.update(cx, |it, cx| {
+                it.is_open = false;
+                cx.notify();
+            });
+            assert_eq!(press(free, 2, window, cx), 2);
+        })
+        .unwrap();
+        TRIED.set(None);
+    }
 }

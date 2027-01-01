@@ -8,12 +8,12 @@ use gpui_kit::base::GlobalState;
 use gpui_kit::component::{window_corner_radii, window_paddings};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, BoxShadow, ContentMask, Corners, Decorations, Div, Edges, ElementId, FocusHandle,
-    Font, FontFeatureTag, FontFeatures, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, Keystroke, LineCap, LineJoin, Modifiers, MouseButton, ParentElement as _,
-    PathBuilder, PathStyle, Pixels, Point, SharedString, StrokeOptions, Styled, TextRun,
-    WeakFocusHandle, Window, WindowControlArea, black, canvas, div, hsla, point, px,
-    transparent_black, white,
+    App, Bounds, BoxShadow, ContentMask, Corners, Decorations, DispatchPhase, Div, Edges,
+    ElementId, FocusHandle, Font, FontFeatureTag, FontFeatures, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, Keystroke, LineCap, LineJoin, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement as _, PathBuilder, PathStyle, Pixels, Point, SharedString,
+    StrokeOptions, Styled, TextRun, WeakFocusHandle, Window, WindowControlArea, black, canvas, div,
+    hsla, point, px, transparent_black, white,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -242,29 +242,65 @@ pub(crate) fn window_drag(row: Div, window: &mut Window, cx: &mut App) -> Div {
         });
         return row;
     }
-    // The window may be drawn again between the press and the first move.
-    let held = window.use_keyed_state("window-drag", cx, |_, _| Rc::new(Cell::new(false)));
-    let held = held.read(cx).clone();
-    let moved = held.clone();
+    // The window may be drawn again between the press and the first move, and
+    // between two presses.
+    let state = window.use_keyed_state("window-drag", cx, |_, _| Rc::<Presses>::default());
+    let presses = state.read(cx).clone();
+    let (moved, others) = (presses.clone(), presses.clone());
+    // Sees each press in the window, before the row does.
+    let others = canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture && event.click_count == 1 {
+                    others.is_first.set(false);
+                }
+            });
+        },
+    );
     row.on_mouse_down(MouseButton::Left, move |event, window, cx| {
         GlobalState::suppress_text_selection(cx);
-        match event.click_count {
-            2 if cfg!(target_os = "macos") => window.titlebar_double_click(),
-            2 if window.is_resizable() => window.zoom_window(),
-            2 => {}
-            _ => held.set(true),
+        // The first press may have been on something that is gone, or that this
+        // came over, as a button that opens a sheet.
+        if event.click_count == 2 && presses.is_first.take() {
+            enlarge(window);
+        } else {
+            presses.is_held.set(true);
+            presses.is_first.set(event.click_count == 1);
         }
     })
+    .child(others.absolute().size_0())
     .when(cfg!(target_os = "linux"), |it| {
         it.on_mouse_down(MouseButton::Right, |event, window, _| {
             window.show_window_menu(event.position);
         })
     })
     .on_mouse_move(move |event, window, _| {
-        if moved.take() && event.dragging() {
+        if moved.is_held.take() && event.dragging() {
             window.start_window_move();
         }
     })
+}
+
+/// The presses on what moves a window.
+#[derive(Default)]
+struct Presses {
+    /// Whether a move of the pointer may begin to move the window.
+    is_held: Cell<bool>,
+    /// Whether the last single press in the window was there.
+    is_first: Cell<bool>,
+}
+
+/// What a double click on a title bar does.
+fn enlarge(window: &Window) {
+    #[cfg(test)]
+    tests::ENLARGED.set(tests::ENLARGED.get() + 1);
+    if cfg!(target_os = "macos") {
+        // As the user chose it in the settings of the system.
+        window.titlebar_double_click();
+    } else if window.is_resizable() && !cfg!(test) {
+        window.zoom_window();
+    }
 }
 
 /// How far down the shadow of what floats lies, its blur and its strength.
@@ -721,8 +757,14 @@ pub fn toggle(round: bool, on: bool, disabled: bool, p: &Palette, window: &Windo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::label_left;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How often a double click asked for another size of a window.
+        pub(crate) static ENLARGED: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[test]
     fn labels_start_where_those_of_appkit_do() {
