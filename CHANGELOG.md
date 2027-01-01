@@ -4,6 +4,10 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS before 26 the traffic lights are in the middle of the header, no longer 1 point below it.
+
 ## [0.4.1] - 2027-01-01
 
 ### Added

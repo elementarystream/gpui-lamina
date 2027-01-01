@@ -28,8 +28,8 @@ use crate::progress::Ring;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TitlebarOptions, Window, WindowDecorations, div, point,
-    px,
+    Pixels, Point, RenderOnce, SharedString, Styled as _, TitlebarOptions, Window,
+    WindowDecorations, div, point, px,
 };
 use panel::Open;
 pub(crate) use panel::PanelSpot;
@@ -331,9 +331,19 @@ impl HeaderTitle {
     }
 }
 
-/// Where the traffic lights of a window with tabs are, from the left and from
-/// the top.
-const LIGHTS_WITH_TABS: f32 = 9.;
+/// The traffic lights of a window with tabs: how far from the left they are, and
+/// how far below the top their middle is.
+const LIGHTS_WITH_TABS: (f32, f32) = (9., 16.);
+/// Those of another window.
+const LIGHTS: (f32, f32) = (19., HEIGHT / 2.);
+
+/// The place of the traffic lights, which the toolkit wants for their corner.
+fn lights((left, middle): (f32, f32)) -> Point<Pixels> {
+    point(
+        px(left),
+        px(middle - platform::header::lights_height() / 2.),
+    )
+}
 
 /// The name of the title among the buttons.
 pub(crate) const TITLE: &str = "header-title";
@@ -384,7 +394,7 @@ impl Header {
             traffic_light_position: (mac && !is_native()).then(|| match buttons::is_tried() {
                 // Those of another system are there.
                 true => point(px(-200.), px(19.)),
-                false => point(px(19.), px(19.)),
+                false => lights(LIGHTS),
             }),
         }
     }
@@ -412,9 +422,10 @@ impl Header {
     /// The title bar of a window whose header has [`Self::tabs`].
     pub fn title_bar_with_tabs(title: impl Into<SharedString>) -> TitlebarOptions {
         let mut bar = Self::title_bar(title);
-        bar.traffic_light_position = bar
-            .traffic_light_position
-            .map(|it| point(it.x.min(px(LIGHTS_WITH_TABS)), px(LIGHTS_WITH_TABS)));
+        bar.traffic_light_position = bar.traffic_light_position.map(|it| {
+            let place = lights(LIGHTS_WITH_TABS);
+            point(it.x.min(place.x), place.y)
+        });
         bar
     }
 
