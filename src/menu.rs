@@ -229,8 +229,12 @@ pub(crate) enum Place {
     Above(Bounds<Pixels>),
     /// With the checked entry over the button.
     Over(Bounds<Pixels>),
-    /// With its corner there.
-    Corner(Point<Pixels>),
+    /// With its corner there, and where what opens it begins at the top. Only the
+    /// system goes to the other side of that, beyond the window.
+    Corner(
+        Point<Pixels>,
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))] Option<Pixels>,
+    ),
     /// For a row that is chosen, by the keyboard.
     Row(Bounds<Pixels>),
 }
@@ -469,7 +473,7 @@ fn corner(place: Place, entries: &[Entry]) -> (Point<Pixels>, Anchor) {
             let up = PADDING + before + ROW / 2.;
             (at + by(-12., -up), Anchor::TopLeft)
         }
-        Place::Corner(at) => (at, Anchor::TopLeft),
+        Place::Corner(at, _) => (at, Anchor::TopLeft),
         Place::Row(row) => (row.bottom_left() + by(1., -1.), Anchor::TopLeft),
     }
 }
@@ -1522,7 +1526,7 @@ impl MenuHandle {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.show(entries, Place::Corner(at), false, window, cx);
+        self.show(entries, Place::Corner(at, None), false, window, cx);
     }
 
     fn show(

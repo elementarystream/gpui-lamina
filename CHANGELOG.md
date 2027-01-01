@@ -4,6 +4,15 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-01
+
+### Fixed
+
+- On macOS before 26 the traffic lights are in the middle of the header, no longer 1 point below it.
+- Two quick presses on a button of a drawn header that opens an alert or a sheet no longer maximize the window.
+- A menu of macOS that has no room below its button opens above it, or moves up, in place of being cut at the edge of the screen. Before macOS 26 it begins where that system has its own.
+- A sidebar that a drag shut comes back as wide as it was before the drag: `Split::on_resize` gets that width once the sidebar is away.
+
 ## [0.4.1] - 2027-01-01
 
 ### Added
@@ -118,7 +127,8 @@ What changes for the apps that use this crate, and for the people who use those 
 
 First release.
 
-[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.1...next
+[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.2...next
+[0.4.2]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.0...v0.3.1

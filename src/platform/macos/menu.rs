@@ -12,22 +12,49 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem, NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSScreen, NSView,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSString};
+use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// Between a button and its menu, which begins a little before the button.
-const GAP: f64 = 3.;
-const BEFORE: f64 = 5.;
+/// How a menu stands to what opens it.
+struct Ways {
+    /// Between a button and the menu below it, or above it.
+    below: f64,
+    above: f64,
+    /// How far before the button the menu begins.
+    before: f64,
+    /// The height of an entry.
+    row: f64,
+}
+
+impl Ways {
+    /// Measured on pop-up buttons of macOS 26 and of macOS 15.
+    fn of_system() -> Self {
+        match super::header::available() {
+            true => Self {
+                below: 3.,
+                above: 3.,
+                before: 5.,
+                row: 24.,
+            },
+            false => Self {
+                below: 5.,
+                above: 1.,
+                before: 0.,
+                row: 22.,
+            },
+        }
+    }
+}
+
 /// A menu reaches this far above the place that it is given.
 const ABOVE: f64 = 5.;
 /// Where the label of an entry is in a menu, beyond that of a pop-up button.
 const LABEL: f64 = 12.;
-/// The height of an entry.
-const ROW: f64 = 24.;
 
 /// The view of the toolkit in a window.
 pub(super) fn view_of(window: &Window) -> Option<Retained<NSView>> {
@@ -183,6 +210,18 @@ mod tests {
         assert_eq!(keys("F"), Some((Flags::empty(), "f".into())));
         assert_eq!(keys("⌘⌫"), Some((Flags::Command, "\u{8}".into())));
         assert_eq!(keys("Pause"), None);
+    }
+
+    #[test]
+    fn a_menu_stays_on_the_screen() {
+        let room = (-100., 500.);
+        assert_eq!(fitted(300., Some(80.), 200., room), 300.);
+        // On the other side of the button, if it fits there.
+        assert_eq!(fitted(301., Some(80.), 200., room), 80.);
+        assert_eq!(fitted(301., Some(-101.), 200., room), 300.);
+        assert_eq!(fitted(301., None, 200., room), 300.);
+        // The system scrolls one that is higher than the screen.
+        assert_eq!(fitted(301., Some(80.), 700., room), -100.);
     }
 }
 
@@ -362,22 +401,49 @@ fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize
         };
         NSPoint::new(x, y)
     };
+    let ways = Ways::of_system();
+    let NSSize { width, height } = menu.size();
+    // With its corner there, or on the other side of what opens it. `by` is a
+    // place on the screen that it opens on.
+    let free = |x: f64, by: f64, top: f64, other: Option<f64>| {
+        let room = room(view, NSPoint::new(x, by), mtm);
+        let top = room.map_or(top, |(_, it)| fitted(top, other, height, it));
+        (None, on_view(x, top + ABOVE))
+    };
     let (item, at) = match place {
         // As the system places its own.
-        Place::Pointer(Point { x, y }) => (None, on_view(points(x) + 1., points(y) - 1.)),
-        Place::Below(button) => {
-            let (x, _, _, bottom) = edges(button);
-            (None, on_view(x - BEFORE, bottom + GAP + ABOVE))
+        Place::Pointer(Point { x, y }) => {
+            let (x, y) = (points(x), points(y));
+            // It is on the other side of the pointer at the edge of the screen,
+            // but not over it at the lower end.
+            let room = room(view, NSPoint::new(x, y), mtm);
+            let right = x + 1.;
+            let left = room.map_or(right, |(it, _)| fitted(right, Some(x - width), width, it));
+            free(left, y, y - 1. - ABOVE, None)
         }
-        Place::Above(button) => {
-            let (x, y, _, _) = edges(button);
-            let top = y - GAP - menu.size().height;
-            (None, on_view(x - BEFORE, top + ABOVE))
+        Place::Below(button) | Place::Above(button) => {
+            let (x, y, _, bottom) = edges(button);
+            let (below, above) = (bottom + ways.below, y - ways.above - height);
+            let (top, other) = match place {
+                Place::Below(_) => (below, above),
+                _ => (above, below),
+            };
+            free(x - ways.before, (y + bottom) / 2., top, Some(other))
         }
-        Place::Corner(Point { x, y }) => (None, on_view(points(x), points(y) + ABOVE)),
+        Place::Corner(Point { x, y }, begins) => {
+            let (x, y) = (points(x), points(y));
+            let begins = begins.map(points);
+            let by = begins.unwrap_or(y);
+            free(x, by, y, begins.map(|it| it + 1. - height))
+        }
         Place::Row(row) => {
-            let (x, _, _, bottom) = edges(row);
-            (None, on_view(x + 1., bottom - 1. + ABOVE))
+            let (x, y, _, bottom) = edges(row);
+            free(
+                x + 1.,
+                (y + bottom) / 2.,
+                bottom - 1.,
+                Some(y + 1. - height),
+            )
         }
         Place::Over(button) => {
             let (x, y, right, bottom) = edges(button);
@@ -387,12 +453,52 @@ fn track(place: Place, view: &NSView, assets: &dyn AssetSource) -> Option<(usize
                 .itemArray()
                 .iter()
                 .find(|it| it.state() == NSControlStateValueOn);
-            (chosen, on_view(x - LABEL, (y + bottom - ROW) / 2.))
+            (chosen, on_view(x - LABEL, (y + bottom - ways.row) / 2.))
         }
     };
     menu.popUpMenuPositioningItem_atLocation_inView(item.as_deref(), at, Some(view));
     let chosen = target.ivars().take()?;
     Some((chosen / VERSION, chosen % VERSION))
+}
+
+/// From where to where the screen at that place has room for a menu, across and
+/// down, all counted from the corner of the view. The system cuts one that goes
+/// beyond.
+fn room(view: &NSView, by: NSPoint, mtm: MainThreadMarker) -> Option<(Way, Way)> {
+    /// What the system leaves free at the edges of the screen, and at the Dock.
+    const EDGE: f64 = 6.;
+    let window = view.window()?;
+    let place = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
+    let top = place.origin.y + place.size.height;
+    let at = NSPoint::new(place.origin.x + by.x, top - by.y);
+    let has = |screen: &NSScreen| {
+        let it = screen.frame();
+        let (x, y) = (at.x - it.origin.x, at.y - it.origin.y);
+        (0. ..it.size.width).contains(&x) && (0. ..it.size.height).contains(&y)
+    };
+    let screens = NSScreen::screens(mtm);
+    let screen = screens.iter().find(|it| has(it)).or(window.screen())?;
+    let free = screen.visibleFrame();
+    let (left, lower) = (free.origin.x - place.origin.x, top - free.origin.y);
+    let within = |from: f64, length: f64| (from + EDGE, from + length - EDGE);
+    Some((
+        within(left, free.size.width),
+        within(lower - free.size.height, free.size.height),
+    ))
+}
+
+/// From where to where.
+type Way = (f64, f64);
+
+/// Where a menu of that length begins that is to begin `at` a place. Without room
+/// for all of it there it goes to the `other` side, or else as far as it has to.
+fn fitted(at: f64, other: Option<f64>, length: f64, (from, to): Way) -> f64 {
+    let fits = |at: &f64| *at >= from && at + length <= to;
+    match other {
+        _ if fits(&at) => at,
+        Some(other) if fits(&other) => other,
+        _ => at.min(to - length).max(from),
+    }
 }
 
 fn points(value: Pixels) -> f64 {

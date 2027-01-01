@@ -51,6 +51,7 @@ struct Gallery {
     folder: Entity<InputState>,
     copy: Entity<InputState>,
     name: Entity<InputState>,
+    small: Entity<InputState>,
     search: Entity<InputState>,
     find: Entity<InputState>,
     long: Entity<InputState>,
@@ -84,6 +85,7 @@ impl Gallery {
             folder: cx.new(|cx| InputState::new(window, cx).placeholder("Folder")),
             copy: cx.new(|cx| InputState::new(window, cx).default_value("Example copy")),
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
+            small: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             find: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             long: cx.new(|cx| {
@@ -488,7 +490,7 @@ impl Gallery {
                 )
                 .into_any_element(),
             row("Small fields")
-                .child(TextField::new(&self.name, "Name").width(110.).small())
+                .child(TextField::new(&self.small, "Name").width(110.).small())
                 .child(SearchField::new(&self.search, "Search").width(130.).small())
                 .into_any_element(),
             row("Stepper")
@@ -877,7 +879,7 @@ fn main() {
     gpui_kit::application().with_assets(Icons).run(|cx| {
         gpui_lamina::init(cx);
         menu_bar::install("Gallery", env!("CARGO_PKG_VERSION"), Vec::new(), cx);
-        let bounds = Bounds::centered(None, area(px(1160.), px(960.)), cx);
+        let bounds = Bounds::centered(None, area(px(1240.), px(960.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(Header::title_bar("Gallery")),

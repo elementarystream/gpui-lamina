@@ -41,6 +41,18 @@ pub(crate) fn available() -> bool {
     AnyClass::get(c"NSGlassEffectView").is_some()
 }
 
+/// How high the traffic lights are: 14 points from macOS 26 on, and 16 before.
+pub(crate) fn lights_height() -> f32 {
+    let button = MainThreadMarker::new().and_then(|mtm| {
+        NSWindow::standardWindowButton_forStyleMask(
+            NSWindowButton::CloseButton,
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+            mtm,
+        )
+    });
+    button.map_or(14., |it| it.frame().size.height as f32)
+}
+
 /// What an item is comes before its name in its identifier, since an item
 /// cannot turn into one of the other kind.
 const PRESS: &str = "press:";

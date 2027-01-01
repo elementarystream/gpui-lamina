@@ -9,6 +9,10 @@ pub(crate) fn available() -> bool {
     false
 }
 
+pub(crate) fn lights_height() -> f32 {
+    0.
+}
+
 enum Never {}
 
 /// There is none, since [`available`] says so.

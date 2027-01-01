@@ -1084,7 +1084,10 @@ fn pressable(
             if let Some(entries) = &opens.menu {
                 let button = state.read(cx).button();
                 let place = match id == TITLE {
-                    true => Place::Corner(button.bottom_left() + point(px(TITLE_PADDING), px(-1.))),
+                    true => {
+                        let at = button.bottom_left() + point(px(TITLE_PADDING), px(-1.));
+                        Place::Corner(at, Some(button.top()))
+                    }
                     false => capsule::below(button),
                 };
                 menu::show(&state, entries, place, pressed, window, cx);

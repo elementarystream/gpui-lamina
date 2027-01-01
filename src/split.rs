@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How wide the sidebar is if the app does not say it, and the least and the
 /// most that a drag gives it.
@@ -176,7 +176,9 @@ impl Split {
     }
 
     /// Shows the button that hides the sidebar, and gets whether it is to be
-    /// shut. A drag far beyond the least width does the same.
+    /// shut. A drag far beyond the least width does the same, and
+    /// [`Self::on_resize`] then gets the width from before the drag, with which
+    /// the sidebar comes back.
     pub fn on_toggle(mut self, toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.toggle = Some(Rc::new(toggle));
         self
@@ -486,8 +488,44 @@ impl Split {
 struct State {
     /// The one of the system.
     pane: Option<Pane>,
+    hold: Rc<Hold>,
+}
+
+/// The edge of the sidebar in the hand of the user.
+#[derive(Default)]
+struct Hold {
     /// How far beside the edge the pointer holds that.
-    hold: Rc<Cell<f32>>,
+    beside: Cell<f32>,
+    /// How wide the sidebar was when the drag began.
+    width: Cell<f32>,
+    /// What was drawn last: the width, and whether the sidebar is shut.
+    drawn: Cell<(f32, bool)>,
+}
+
+impl Hold {
+    /// Gives the sidebar that a drag shut the width that it had before, as the
+    /// system does. It is away by then, so nothing jumps.
+    fn give_back(self: &Rc<Self>, resize: &Resize, window: &mut Window, cx: &mut App) {
+        /// More than the sidebar needs to go.
+        const GOES: Duration = Duration::from_millis(450);
+        if cx.reduce_motion() {
+            resize(self.width.get(), window, cx);
+            return;
+        }
+        let (hold, resize) = (Rc::downgrade(self), resize.clone());
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(GOES).await;
+                let Some(hold) = hold.upgrade() else { return };
+                let (width, is_shut) = hold.drawn.get();
+                if is_shut && width != hold.width.get() {
+                    // The window may be gone.
+                    cx.update(|window, cx| resize(hold.width.get(), window, cx))
+                        .ok();
+                }
+            })
+            .detach();
+    }
 }
 
 impl RenderOnce for Split {
@@ -501,6 +539,7 @@ impl RenderOnce for Split {
             let state = state.read(cx);
             (state.pane.clone(), state.hold.clone())
         };
+        hold.drawn.set((self.width, self.shut));
         let mut header = std::mem::replace(&mut self.header, Header::new(""));
         header.line = self.line;
         let is_carded = self.carded;
@@ -585,10 +624,12 @@ impl RenderOnce for Split {
         let edge = (self.resize.is_some() && shown.has_sidebar).then(|| {
             let held = hold.clone();
             let resize = self.resize.clone();
-            edge(self.id.clone(), self.width, self.limits, resize)
+            let width = self.width;
+            edge(self.id.clone(), width, self.limits, resize)
                 .left(px(place.content - STRIP / 2.))
                 .on_mouse_down(MouseButton::Left, move |event, _, _| {
-                    held.set(f32::from(event.position.x) - place.content);
+                    held.beside.set(f32::from(event.position.x) - place.content);
+                    held.width.set(width);
                 })
                 .when_some(
                     self.usual.zip(self.resize.clone()),
@@ -627,10 +668,13 @@ impl RenderOnce for Split {
                     if event.drag(cx).0 != id {
                         return;
                     }
-                    let x = f32::from(event.event.position.x) - hold.get();
+                    let x = f32::from(event.event.position.x) - hold.beside.get();
                     let (shut, width) = dragged(x, limits, toggle.is_some());
                     if let Some(toggle) = toggle.as_ref().filter(|_| shut != was_shut) {
                         toggle(shut, window, cx);
+                        if shut {
+                            hold.give_back(&resize, window, cx);
+                        }
                     }
                     if !shut {
                         resize(width, window, cx);
