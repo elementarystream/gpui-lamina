@@ -4,6 +4,19 @@ What changes for the apps that use this crate, and for the people who use those 
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-01
+
+### Added
+
+- `Split::by_room` takes a function for the contents, which gets the room and the measures of a card in each picture, also while the sidebar goes or comes.
+- `Split::carded` for contents that are such a card: the line under the header comes and goes with the sidebar.
+
+### Fixed
+
+- On macOS 26 the contents, and native views in them, move in the same picture as the sidebar while it goes or comes, also where the app draws slowly. In a window that is not active and in Low Power Mode, GPUI draws every second picture only.
+- On macOS 26 the sidebar gets a width that the app sets while it goes or comes, and leaves no gap then.
+- On macOS 26 the contents of the sidebar no longer jump when it goes in a window that is too narrow for it.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added
@@ -105,7 +118,8 @@ What changes for the apps that use this crate, and for the people who use those 
 
 First release.
 
-[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.0...next
+[Unreleased]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.1...next
+[0.4.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/elementarystream/gpui-lamina/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/elementarystream/gpui-lamina/compare/v0.2.0...v0.3.0

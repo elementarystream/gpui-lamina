@@ -132,7 +132,7 @@ pub use sheet::Sheet;
 pub use sign::{Badge, StatusDot, Tone};
 pub use slider::Slider;
 pub use spinner::{Spinner, spinner};
-pub use split::{Card, Split};
+pub use split::{Card, Room, Split};
 pub use switch::{PathField, Switch};
 pub use table::Table;
 pub use text::{Tooltip, section_label};

@@ -389,13 +389,6 @@ pub(crate) fn slid(since: Duration) -> f32 {
     swing(part(since, SLIDE))
 }
 
-/// When a sidebar was that far: [`slid`] the other way round.
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn slid_at(way: f32) -> Duration {
-    let part = (1. - 2. * way.clamp(0., 1.)).acos() / std::f32::consts::PI;
-    Duration::from_secs_f32(part * SLIDE / 1000.)
-}
-
 /// How far a search field of a header has opened or closed.
 pub(crate) fn unfolded(since: Duration) -> f32 {
     const LENGTH: f32 = 200.;
@@ -586,9 +579,6 @@ mod tests {
         ];
         let system = system.map(|it: f32| it / 296.);
         follows(&system, 1.7, 0.03, slid);
-        for way in [0., 0.1, 0.5, 0.9, 1.] {
-            assert!((slid(slid_at(way)) - way).abs() < 0.001);
-        }
     }
 
     #[test]
