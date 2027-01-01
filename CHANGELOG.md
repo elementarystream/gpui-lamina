@@ -8,6 +8,7 @@ What changes for the apps that use this crate, and for the people who use those 
 
 - On macOS before 26 the traffic lights are in the middle of the header, no longer 1 point below it.
 - Two quick presses on a button of a drawn header that opens an alert or a sheet no longer maximize the window.
+- A menu of macOS that has no room below its button opens above it, or moves up, in place of being cut at the edge of the screen. Before macOS 26 it begins where that system has its own.
 
 ## [0.4.1] - 2027-01-01
 
