@@ -628,10 +628,12 @@ mod tests {
     }
 
     /// A header whose button opens a sheet.
+    #[cfg(not(target_os = "windows"))]
     struct Asking {
         is_open: bool,
     }
 
+    #[cfg(not(target_os = "windows"))]
     impl Render for Asking {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let open = cx.listener(|this, (), _, cx| {
